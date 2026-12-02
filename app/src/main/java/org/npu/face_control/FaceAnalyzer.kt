@@ -16,6 +16,7 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import org.npu.face_control.config.ConfigRepository
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 人脸动作识别引擎 — 核心算法模块
@@ -36,6 +37,7 @@ class FaceAnalyzer(
     private val onHeadDirection: ((Float, Float) -> Unit)? = null,
     private val onFaceLost: () -> Unit,
     private val isActionMapped: (FaceAction) -> Boolean,
+    private val useHeadSequences: () -> Boolean,
     private val onInitFailed: ((Throwable) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 
@@ -69,12 +71,19 @@ class FaceAnalyzer(
     private var earSampleCount = 0
 
     // 其他动作
+    private val horizontalSequence = HeadGestureSequence()
+    private val verticalSequence = HeadGestureSequence()
+    private var usedHeadSequences = false
+    private var lastAction: FaceAction? = null
     private var horizontalAction: FaceAction? = null
     private var verticalAction: FaceAction? = null
     private var isMouthOpened = false
     private var lastFaceDetectedTime = 0L
 
     @Volatile private var isReleased = false
+    private val resetRequested = AtomicBoolean(false)
+
+    fun resetAfterRotation() { resetRequested.set(true) }
 
     init {
         try {
@@ -113,11 +122,16 @@ class FaceAnalyzer(
 
     private fun processResult(result: FaceLandmarkerResult) {
         if (isReleased) return
+        if (resetRequested.getAndSet(false)) {
+            resetAllStates()
+            earBaseline = 0.25f
+        }
         val landmarksList = result.faceLandmarks()
         val now = SystemClock.uptimeMillis()
         if (landmarksList.isNullOrEmpty()) {
             if (lastFaceDetectedTime != 0L && now - lastFaceDetectedTime > FACE_LOST_TIMEOUT_MS) {
                 resetAllStates()
+                LiveMetrics.update(FaceMetrics())
                 lastFaceDetectedTime = 0L
                 onFaceLost()
             }
@@ -157,6 +171,15 @@ class FaceAnalyzer(
         val forehead = landmarks[10]
         val chin = landmarks[152]
 
+        val useSequences = useHeadSequences()
+        if (useSequences != usedHeadSequences) {
+            horizontalSequence.reset()
+            verticalSequence.reset()
+            usedHeadSequences = useSequences
+        }
+        var horizontal: Float? = null
+        var vertical: Float? = null
+        var mouthRatio: Float? = null
         var headDx = 0f  // +1 右, -1 左
         var headDy = 0f  // +1 下, -1 上
 
@@ -164,12 +187,24 @@ class FaceAnalyzer(
         val faceWidth = leftFaceEdge.x() - rightFaceEdge.x()
         if (faceWidth > 0) {
             val ratio = (nose.x() - rightFaceEdge.x()) / faceWidth
+            horizontal = ratio
             val next = when {
                 ratio > th.shakeLeftRatio -> FaceAction.SHAKE_LEFT
                 ratio < th.shakeRightRatio -> FaceAction.SHAKE_RIGHT
                 else -> null
             }
-            if (next != null && horizontalAction == null) dispatchNonBlinkAction(next)
+            if (useSequences) {
+                horizontalSequence.update(
+                    when (next) {
+                        FaceAction.SHAKE_LEFT -> -1
+                        FaceAction.SHAKE_RIGHT -> 1
+                        else -> 0
+                    },
+                    now,
+                    onSingle = { dispatchNonBlinkAction(if (it < 0) FaceAction.SHAKE_LEFT else FaceAction.SHAKE_RIGHT) },
+                    onSequence = { dispatchNonBlinkAction(FaceAction.SHAKE_TWICE) }
+                )
+            } else if (next != null && horizontalAction == null) dispatchNonBlinkAction(next)
             horizontalAction = next
 
             if (ratio > th.crosshairShakeLeftRatio) {
@@ -183,12 +218,24 @@ class FaceAnalyzer(
         val faceHeight = dist(forehead, chin)
         if (faceHeight > 0) {
             val nodRatio = (nose.y() - forehead.y()) / faceHeight
+            vertical = nodRatio
             val next = when {
                 nodRatio > th.nodRatio -> FaceAction.HEAD_DOWN
                 nodRatio < th.lookUpRatio -> FaceAction.LOOK_UP
                 else -> null
             }
-            if (next != null && verticalAction == null) dispatchNonBlinkAction(next)
+            if (useSequences) {
+                verticalSequence.update(
+                    when (next) {
+                        FaceAction.LOOK_UP -> -1
+                        FaceAction.HEAD_DOWN -> 1
+                        else -> 0
+                    },
+                    now,
+                    onSingle = { dispatchNonBlinkAction(if (it < 0) FaceAction.LOOK_UP else FaceAction.HEAD_DOWN) },
+                    onSequence = { dispatchNonBlinkAction(FaceAction.NOD_TWICE) }
+                )
+            } else if (next != null && verticalAction == null) dispatchNonBlinkAction(next)
             verticalAction = next
 
             if (nodRatio > th.crosshairNodRatio) {
@@ -207,12 +254,17 @@ class FaceAnalyzer(
         val mouthWidth = dist(leftMouth, rightMouth)
         if (mouthWidth > 0) {
             val mar = mouthHeight / mouthWidth
+            mouthRatio = mar
             if (mar > th.mouthOpenMar) {
                 if (!isMouthOpened) { isMouthOpened = true; dispatchNonBlinkAction(FaceAction.MOUTH_OPEN) }
             } else {
                 if (isMouthOpened) { isMouthOpened = false; dispatchNonBlinkAction(FaceAction.MOUTH_CLOSE) }
             }
         }
+        if (!isReleased) LiveMetrics.update(FaceMetrics(
+            tracking = true, ear = avgEar, eyeThreshold = earCloseThreshold,
+            horizontal = horizontal, vertical = vertical, mar = mouthRatio, lastAction = lastAction
+        ))
     }
 
     // ============================================================
@@ -235,7 +287,7 @@ class FaceAnalyzer(
                 if (duration >= ConfigRepository.tuning.longBlinkMinMs) {
                     longBlinkFired = true
                     Log.i(TAG, "✓ 触发 LONG_BLINK (闭眼${duration}ms)")
-                    onActionDetected(FaceAction.LONG_BLINK)
+                    emit(FaceAction.LONG_BLINK)
                 }
             }
         } else {
@@ -258,16 +310,21 @@ class FaceAnalyzer(
     private fun checkDoubleBlink(now: Long) {
         val interval = now - lastPhysioBlinkTimestamp
         if (lastPhysioBlinkTimestamp != 0L && interval in DOUBLE_BLINK_MIN_INTERVAL..ConfigRepository.tuning.doubleBlinkMaxIntervalMs) {
-            onActionDetected(FaceAction.DOUBLE_BLINK)
+            emit(FaceAction.DOUBLE_BLINK)
             lastPhysioBlinkTimestamp = 0L
         } else {
             lastPhysioBlinkTimestamp = now
         }
     }
 
+    private fun emit(action: FaceAction) {
+        lastAction = action
+        onActionDetected(action)
+    }
+
     private fun dispatchNonBlinkAction(action: FaceAction) {
         if (!isActionMapped(action)) return
-        onActionDetected(action)
+        emit(action)
         blinkSuppressedUntil = SystemClock.uptimeMillis() + BLINK_DISABLE_DURATION_MS
         isEyesClosed = false
         longBlinkFired = false
@@ -280,6 +337,9 @@ class FaceAnalyzer(
         isMouthOpened = false
         horizontalAction = null
         verticalAction = null
+        horizontalSequence.reset()
+        verticalSequence.reset()
+        lastAction = null
         blinkSuppressedUntil = 0L
         lastPhysioBlinkTimestamp = 0L
         earSampleSum = 0f; earSampleCount = 0
@@ -302,6 +362,6 @@ class FaceAnalyzer(
 
     enum class FaceAction {
         DOUBLE_BLINK, LONG_BLINK, HEAD_DOWN, LOOK_UP,
-        SHAKE_LEFT, SHAKE_RIGHT, MOUTH_OPEN, MOUTH_CLOSE, BLINK
+        SHAKE_LEFT, SHAKE_RIGHT, MOUTH_OPEN, MOUTH_CLOSE, BLINK, SHAKE_TWICE, NOD_TWICE
     }
 }

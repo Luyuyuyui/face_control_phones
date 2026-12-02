@@ -16,6 +16,7 @@ import android.hardware.display.DisplayManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.view.OrientationEventListener
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.camera.core.CameraSelector
@@ -50,7 +51,7 @@ import java.util.concurrent.Executors
  */
 class FaceControlForegroundService : LifecycleService() {
 
-    enum class Status { STOPPED, STARTING, RUNNING, FAILED }
+    enum class Status { STOPPED, STARTING, RUNNING, PAUSED, FAILED }
 
     companion object {
         private val serviceStatus = MutableStateFlow(Status.STOPPED)
@@ -92,11 +93,25 @@ class FaceControlForegroundService : LifecycleService() {
     private var screenWidth = 1080
     private var screenHeight = 2400
 
-    /** 图像分析用例：保留引用，横竖屏切换时同步 targetRotation，使人脸关键点始终处于“显示坐标系” */
+    /** 横竖屏切换时同步 CameraX targetRotation，保持相机图像中的人脸正立。 */
     private var imageAnalysis: ImageAnalysis? = null
 
-    /** 当前是否竖屏（由显示旋转监听判定，用于手势模板路由，比 resources.configuration 可靠） */
+    /** 方向传感器用于相机与映射选择，屏幕尺寸仍用于触摸坐标。 */
     @Volatile private var isDevicePortrait = true
+
+    private var physicalRotation: Int? = null
+    @Volatile private var paused = false
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                val rotation = cameraRotationFromAngle(orientation) ?: return
+                if (physicalRotation == rotation) return
+                physicalRotation = rotation
+                refreshCameraOrientation(currentDisplayRotation())
+                resetPointing()
+            }
+        }
+    }
 
     /** 显示旋转监听：设备旋转时同步 CameraX targetRotation，从根上解耦手势与朝向 */
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -166,6 +181,7 @@ class FaceControlForegroundService : LifecycleService() {
                 serviceStatus.value = Status.STARTING
                 startCamera()
                 registerDisplayOrientationListener()
+                if (orientationListener.canDetectOrientation()) orientationListener.enable()
             } catch (error: SecurityException) {
                 Log.e(TAG, "相机权限不可用", error)
                 handleCameraFailure()
@@ -176,6 +192,7 @@ class FaceControlForegroundService : LifecycleService() {
 
     override fun onDestroy() {
         stopping = true
+        if (cameraRequested) orientationListener.disable()
         FaceAccessibilityService.instance?.stopPendingActions()
         mainHandler.removeCallbacksAndMessages(null)
         if (serviceStatus.value != Status.FAILED) serviceStatus.value = Status.STOPPED
@@ -232,29 +249,42 @@ class FaceControlForegroundService : LifecycleService() {
     }
 
     /**
-     * 应用当前显示朝向：刷新屏幕尺寸与路由标志，并同步 CameraX 目标旋转。
-     * 关键点：同步 targetRotation 让 MediaPipe 关键点始终处于“显示坐标系”，
-     * 这样无论横屏竖屏，低头/摇头/光标移动的方向语义都一致，实现与朝向解耦。
+     * 刷新显示尺寸；相机与映射优先使用设备物理朝向。
      */
     private fun applyDisplayOrientation() {
         val oldWidth = screenWidth
         val oldHeight = screenHeight
         updateScreenSize()
         val rot = currentDisplayRotation()
-        isDevicePortrait = screenHeight >= screenWidth
-        imageAnalysis?.targetRotation = rot
+        refreshCameraOrientation(rot)
         if (previousRotation != null &&
             (previousRotation != rot || oldWidth != screenWidth || oldHeight != screenHeight)
         ) {
-            FaceAccessibilityService.instance?.stopPendingActions()
-            crosshairMode = false
-            removeCrosshairOverlay()
-            selectedX = -1f
-            selectedY = -1f
-            lastCursorFrameMs = 0L
+            resetPointing()
         }
         previousRotation = rot
         Log.i(TAG, "显示朝向更新: rotation=$rot 竖屏=$isDevicePortrait")
+    }
+
+    private fun refreshCameraOrientation(displayRotation: Int) {
+        val cameraRotation = physicalRotation ?: displayRotation
+        val sameAxis = (cameraRotation - displayRotation) % 2 == 0
+        isDevicePortrait = (screenHeight >= screenWidth) == sameAxis
+        imageAnalysis?.let { analysis ->
+            if (analysis.targetRotation != cameraRotation) {
+                analysis.targetRotation = cameraRotation
+                faceAnalyzer?.resetAfterRotation()
+            }
+        }
+    }
+
+    private fun resetPointing() {
+        FaceAccessibilityService.instance?.stopPendingActions()
+        crosshairMode = false
+        removeCrosshairOverlay()
+        selectedX = -1f
+        selectedY = -1f
+        lastCursorFrameMs = 0L
     }
 
     /** 注册显示旋转监听（系统已融合陀螺仪/加速度计给出显示旋转，比 resources.configuration 可靠） */
@@ -336,7 +366,7 @@ class FaceControlForegroundService : LifecycleService() {
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
                 // 初始目标旋转跟随当前显示方向，保证关键点一开始就处于显示坐标系
-                analysis.targetRotation = currentDisplayRotation()
+                analysis.targetRotation = physicalRotation ?: currentDisplayRotation()
                 imageAnalysis = analysis
 
                 // ----- 人脸分析器 -----
@@ -357,7 +387,16 @@ class FaceControlForegroundService : LifecycleService() {
                             lastCursorFrameMs = 0L
                         }
                     },
-                    isActionMapped = { behaviorFor(it) != GestureBehavior.NONE },
+                    isActionMapped = { action ->
+                        when (action) {
+                            FaceAnalyzer.FaceAction.NOD_TWICE -> true
+                            FaceAnalyzer.FaceAction.SHAKE_TWICE -> !paused
+                            else -> !paused && behaviorFor(action) != GestureBehavior.NONE
+                        }
+                    },
+                    useHeadSequences = {
+                        paused || (!crosshairMode && ConfigRepository.effective().compoundGesturesEnabled)
+                    },
                     onInitFailed = { error ->
                         Log.e(TAG, "人脸识别模型初始化失败", error)
                         handleCameraFailure()
@@ -375,7 +414,7 @@ class FaceControlForegroundService : LifecycleService() {
                         stopping -> Unit
                         state.error != null -> handleCameraFailure()
                         state.type == CameraState.Type.OPEN ->
-                            serviceStatus.value = Status.RUNNING
+                            serviceStatus.value = if (paused) Status.PAUSED else Status.RUNNING
                         else -> {
                             FaceAccessibilityService.instance?.stopPendingActions()
                             serviceStatus.value = Status.STARTING
@@ -431,6 +470,7 @@ class FaceControlForegroundService : LifecycleService() {
         }
 
         removeCrosshairOverlay()
+        LiveMetrics.update(FaceMetrics())
 
         if (::cameraExecutor.isInitialized) {
             cameraExecutor.shutdown()
@@ -446,6 +486,20 @@ class FaceControlForegroundService : LifecycleService() {
         val service = FaceAccessibilityService.instance
         if (service == null) {
             Log.w(TAG, "FaceAccessibilityService 未启动，无法执行手势")
+            return
+        }
+
+        if (action == FaceAnalyzer.FaceAction.NOD_TWICE) {
+            paused = !paused
+            resetPointing()
+            serviceStatus.value = if (paused) Status.PAUSED else Status.RUNNING
+            Toast.makeText(this, if (paused) "面控已暂停" else "面控已继续", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (paused) return
+        if (action == FaceAnalyzer.FaceAction.SHAKE_TWICE) {
+            service.stopPendingActions()
+            service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             return
         }
 
@@ -495,8 +549,7 @@ class FaceControlForegroundService : LifecycleService() {
 
     /**
      * 鼻尖位置回调（任意线程），换算为屏幕像素后更新光标。
-     * dx/dy 已由 FaceAnalyzer 在“显示坐标系”下给出（CameraX targetRotation 同步保证了这一点），
-     * 因此横竖屏无需额外旋转，光标方向与设备朝向自动一致。
+     * dx/dy 是用户的头部运动方向，用当前显示尺寸限制光标范围。
      */
     private fun handleHeadDirection(dx: Float, dy: Float, frameMs: Long) {
         if (!crosshairMode) return
@@ -598,6 +651,7 @@ class FaceControlForegroundService : LifecycleService() {
             )
             GestureBehavior.CLICK -> service.performSmartClick(x, y)
             GestureBehavior.DOUBLE_CLICK -> service.performDoubleClick(x, y)
+            GestureBehavior.DOUBLE_CLICK_CENTER -> service.performDoubleClick(px(X_CENTER), py(Y_CENTER))
             GestureBehavior.LONG_CLICK -> {
                 if (!service.performSmartLongClick(x, y)) service.performTouchLongClick(x, y)
             }

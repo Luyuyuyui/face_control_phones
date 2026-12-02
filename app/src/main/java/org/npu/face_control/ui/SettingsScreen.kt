@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.npu.face_control.FaceAnalyzer.FaceAction
+import org.npu.face_control.FaceControlForegroundService
+import org.npu.face_control.LiveMetrics
 import org.npu.face_control.config.ConfigRepository
 import org.npu.face_control.config.GestureBehavior
 import org.npu.face_control.config.SensitivitySettings
@@ -71,6 +74,8 @@ private fun actionLabel(action: FaceAction): String = when (action) {
     FaceAction.MOUTH_OPEN -> "张嘴"
     FaceAction.MOUTH_CLOSE -> "闭嘴"
     FaceAction.BLINK -> "眨眼"
+    FaceAction.SHAKE_TWICE -> "连续摇头"
+    FaceAction.NOD_TWICE -> "连续上下摆头"
 }
 
 /**
@@ -102,7 +107,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
                     TabRow(selectedTabIndex = page, containerColor = MaterialTheme.colorScheme.background) {
-                        listOf("手势映射", "灵敏度").forEachIndexed { index, label ->
+                        listOf("手势映射", "灵敏度", "实时诊断").forEachIndexed { index, label ->
                             Tab(selected = page == index, onClick = { page = index }, text = { Text(label) })
                         }
                     }
@@ -118,6 +123,14 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                     config.customModeEnabled
                                 ) { enabled ->
                                     config = config.copy(customModeEnabled = enabled)
+                                    ConfigRepository.save(config)
+                                }
+                                SettingSwitch(
+                                    "复合头势",
+                                    "连续左右摆头返回，连续上下摆头暂停或恢复。开启后，单次头势会等待序列确认。",
+                                    config.compoundGesturesEnabled
+                                ) { enabled ->
+                                    config = config.copy(compoundGesturesEnabled = enabled)
                                     ConfigRepository.save(config)
                                 }
                                 TabRow(selectedTabIndex = mode, containerColor = MaterialTheme.colorScheme.background) {
@@ -146,7 +159,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                         ConfigRepository.save(config)
                                     }
                                 }
-                            } else {
+                            } else if (page == 1) {
                                 SettingSwitch(
                                     "自定义灵敏度",
                                     "可单独开启，继续使用默认手势映射。",
@@ -167,8 +180,10 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                         onChangeFinished = { ConfigRepository.save(config) }
                                     )
                                 }
+                            } else {
+                                LiveDiagnostics()
                             }
-                            OutlinedButton(onClick = { confirmReset = true }, modifier = Modifier.fillMaxWidth()) {
+                            if (page != 2) OutlinedButton(onClick = { confirmReset = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text("恢复全部默认设置")
                             }
                         }
@@ -181,7 +196,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
             title = { Text("恢复默认设置？") },
-            text = { Text("手势映射和灵敏度将恢复到初始值。") },
+            text = { Text("手势映射、灵敏度和复合头势将恢复到初始值。") },
             confirmButton = {
                 TextButton(onClick = {
                     ConfigRepository.resetToDefault()
@@ -191,6 +206,32 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("取消") } }
         )
+    }
+}
+
+@Composable
+private fun LiveDiagnostics() {
+    val status by FaceControlForegroundService.status.collectAsState()
+    val metrics by LiveMetrics.values.collectAsState()
+    val active = status == FaceControlForegroundService.Status.RUNNING ||
+        status == FaceControlForegroundService.Status.PAUSED
+    val tracking = active && metrics.tracking
+    Text(
+        when {
+            !active -> "在首页启动面控后，返回这里查看检测数据。"
+            tracking -> "已检测到人脸"
+            else -> "等待人脸进入前置相机画面"
+        },
+        style = MaterialTheme.typography.titleMedium
+    )
+    if (tracking) {
+        fun ratio(value: Float?) = value?.takeIf { it.isFinite() }?.let { "%.3f".format(it) } ?: "—"
+        Text("眼睛开合比  ${ratio(metrics.ear)}")
+        Text("闭眼阈值  ${ratio(metrics.eyeThreshold)}")
+        Text("头部水平比例  ${ratio(metrics.horizontal)}")
+        Text("头部垂直比例  ${ratio(metrics.vertical)}")
+        Text("嘴部开合比  ${ratio(metrics.mar)}")
+        Text("最近识别  ${metrics.lastAction?.let(::actionLabel) ?: "—"}")
     }
 }
 

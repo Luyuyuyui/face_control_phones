@@ -11,7 +11,7 @@ It is designed for people with limited mobility, or for any situation where hand
 ## ✨ Key Features
 
 - **Real-time Face Tracking**: Powered by **Google MediaPipe Face Landmarker**, detecting 468 3D facial landmarks in real time.
-- **Continuous Background Monitoring**: Combines **CameraX** with a **Foreground Service**, so the app keeps responding even when it is in the background or the screen is locked.
+- **Continuous Background Monitoring**: Combines **CameraX** with a **Foreground Service**, so the app can process gestures while another app is open.
 - **Global Gesture Simulation**: Uses the **Accessibility Service API** to simulate swipe, click, and long-press gestures in any app — no Root required.
 - **Crosshair Mode (custom click point)**: Enter a crosshair mode with a double blink, move the cursor by tilting your head, and pick the exact spot for click and long-press actions. The app automatically detects interactive elements near the cursor and highlights them.
 - **Smart Click Detection**: Click and long-press actions prefer the actual clickable element under the cursor, then fall back to raw coordinate gestures.
@@ -82,6 +82,10 @@ The frames highlight the actual interactive element detected under the cursor, s
 ### 1. Build
 
 Open the project in Android Studio, sync Gradle, and run.
+
+The integrated build is available on both `master` (default) and `main`. Open the matching checkout in Android Studio. The debug build displays version `1.1-integration` in Android App info.
+
+Open **手势设置 → 实时诊断** while FaceControl is running to see face detection and gesture measurements. Enable **复合头势** under **手势映射** to return with two alternating left/right head movements or pause and resume with two alternating up/down movements. This option makes a single head movement wait for the sequence window. Camera orientation follows the device sensor, while touch coordinates follow the current display.
 
 ### 2. First-time Setup
 

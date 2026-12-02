@@ -76,6 +76,7 @@ object ConfigRepository {
     private fun encode(c: AppConfig): JSONObject = JSONObject().apply {
         put("customModeEnabled", c.customModeEnabled)
         put("customSensitivityEnabled", c.customSensitivityEnabled)
+        put("compoundGesturesEnabled", c.compoundGesturesEnabled)
         put("sensitivity", JSONObject().apply {
             put("earCloseSensitivity", c.sensitivity.earCloseSensitivity.toDouble())
             put("longBlinkMs", c.sensitivity.longBlinkMs)
@@ -106,6 +107,7 @@ object ConfigRepository {
             customSensitivityEnabled = root.optBoolean(
                 "customSensitivityEnabled", root.optBoolean("customModeEnabled", false)
             ),
+            compoundGesturesEnabled = root.optBoolean("compoundGesturesEnabled", false),
             sensitivity = SensitivitySettings(
                 earCloseSensitivity = s?.optDouble("earCloseSensitivity", sd.earCloseSensitivity.toDouble())?.toFloat() ?: sd.earCloseSensitivity,
                 longBlinkMs = s?.optLong("longBlinkMs", sd.longBlinkMs) ?: sd.longBlinkMs,

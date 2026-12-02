@@ -16,7 +16,8 @@ enum class GestureBehavior(val label: String) {
     LONG_CLICK("长按"),
     PRESS_START("持续按压开始"),
     PRESS_END("持续按压结束"),
-    TOGGLE_CROSSHAIR("进入/退出准心模式");
+    TOGGLE_CROSSHAIR("进入/退出准心模式"),
+    DOUBLE_CLICK_CENTER("双击屏幕中央");
 
     companion object {
         val ALL: List<GestureBehavior> = entries.toList()

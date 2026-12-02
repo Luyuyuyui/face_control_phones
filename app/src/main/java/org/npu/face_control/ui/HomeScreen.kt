@@ -53,11 +53,13 @@ fun HomeScreen(
 ) {
     val starting = status == Status.STARTING
     val running = status == Status.RUNNING
+    val paused = status == Status.PAUSED
     val ready = hasCamera && hasAccessibility
     val colors = MaterialTheme.colorScheme
     val statusLabel = when {
         starting -> "正在连接相机"
         running -> "面控已开启"
+        paused -> "面控已暂停"
         status == Status.FAILED -> "启动失败"
         ready -> "已准备好"
         else -> "首次设置"
@@ -69,7 +71,7 @@ fun HomeScreen(
     }
     val action = when {
         starting -> "取消启动"
-        running -> "停止面控"
+        running || paused -> "停止面控"
         !hasCamera -> "允许使用相机"
         !hasAccessibility -> "开启无障碍服务"
         status == Status.FAILED -> "重新启动"
@@ -79,6 +81,7 @@ fun HomeScreen(
         Status.STARTING -> "请稍等，正在打开前置相机。"
         Status.RUNNING -> "现在可以切到其他 App。用完回来点「停止面控」。"
         Status.FAILED -> "请检查系统相机开关，关闭正在使用相机的 App 后重试。"
+        Status.PAUSED -> "连续抬头、低头各两次可恢复面控。也可以在这里停止。"
         Status.STOPPED -> null
     }
 
@@ -133,8 +136,8 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (running || starting) colors.secondaryContainer else colors.primary,
-                        contentColor = if (running || starting) colors.onSecondaryContainer else colors.onPrimary
+                        containerColor = if (running || starting || paused) colors.secondaryContainer else colors.primary,
+                        contentColor = if (running || starting || paused) colors.onSecondaryContainer else colors.onPrimary
                     )
                 ) {
                     Text(action, style = MaterialTheme.typography.titleMedium)

@@ -119,7 +119,8 @@ class MainActivity : ComponentActivity() {
         setupMessage = null
         val intent = Intent(this, FaceControlForegroundService::class.java)
         when (FaceControlForegroundService.status.value) {
-            FaceControlForegroundService.Status.RUNNING, FaceControlForegroundService.Status.STARTING ->
+            FaceControlForegroundService.Status.RUNNING, FaceControlForegroundService.Status.STARTING,
+            FaceControlForegroundService.Status.PAUSED ->
                 stopService(intent)
             else -> startOrRequestAccess()
         }
@@ -146,7 +147,8 @@ class MainActivity : ComponentActivity() {
     private fun startFaceControl() {
         if (!hasCamera || !FaceAccessibilityService.connected.value ||
             FaceControlForegroundService.status.value == FaceControlForegroundService.Status.RUNNING ||
-            FaceControlForegroundService.status.value == FaceControlForegroundService.Status.STARTING
+            FaceControlForegroundService.status.value == FaceControlForegroundService.Status.STARTING ||
+            FaceControlForegroundService.status.value == FaceControlForegroundService.Status.PAUSED
         ) return
 
         setupMessage = null
