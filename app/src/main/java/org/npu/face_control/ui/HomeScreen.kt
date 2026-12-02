@@ -182,7 +182,7 @@ fun HomeScreen(
 
                 if (!usesCustomMapping && ready && !paused) {
                     Text(
-                        "双眨眼开关 · 偏头移动 · 长闭眼点击",
+                        "双眨眼开关 · 偏头移动 · 长闭眼后睁眼点击",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )

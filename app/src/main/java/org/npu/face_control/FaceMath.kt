@@ -60,3 +60,11 @@ internal fun pointerDirection(ratio: Float, neutral: Float, lower: Float, upper:
         else -> 0f
     }
 }
+
+/** In pointer mode a long closure becomes a command only once the eyes reopen. */
+internal fun longBlinkIsReady(
+    durationMs: Long,
+    thresholdMs: Long,
+    confirmOnReopen: Boolean,
+    eyesClosed: Boolean
+): Boolean = durationMs >= thresholdMs && (!confirmOnReopen || !eyesClosed)

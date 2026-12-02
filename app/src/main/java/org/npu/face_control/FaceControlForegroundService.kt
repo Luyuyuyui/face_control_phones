@@ -406,6 +406,7 @@ class FaceControlForegroundService : LifecycleService() {
                     useHeadSequences = {
                         paused || (!crosshairMode && ConfigRepository.effective().compoundGesturesEnabled)
                     },
+                    confirmLongBlinkOnReopen = { crosshairMode },
                     onInitFailed = { error ->
                         Log.e(TAG, "人脸识别模型初始化失败", error)
                         handleCameraFailure()

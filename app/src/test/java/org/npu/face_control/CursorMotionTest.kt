@@ -1,6 +1,8 @@
 package org.npu.face_control
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CursorMotionTest {
@@ -8,6 +10,13 @@ class CursorMotionTest {
         assertEquals(0f, pointerDirection(.63f, .63f, .45f, .55f), .01f)
         assertEquals(-1f, pointerDirection(.51f, .63f, .45f, .55f), .01f)
         assertEquals(1f, pointerDirection(.72f, .63f, .45f, .55f), .01f)
+    }
+
+    @Test fun pointerLongBlinkWaitsForReopenAndIgnoresShortBlinks() {
+        assertFalse(longBlinkIsReady(1200L, 800L, confirmOnReopen = true, eyesClosed = true))
+        assertFalse(longBlinkIsReady(150L, 800L, confirmOnReopen = true, eyesClosed = false))
+        assertTrue(longBlinkIsReady(800L, 800L, confirmOnReopen = true, eyesClosed = false))
+        assertTrue(longBlinkIsReady(800L, 800L, confirmOnReopen = false, eyesClosed = true))
     }
 
     @Test fun movementUsesElapsedTime() {

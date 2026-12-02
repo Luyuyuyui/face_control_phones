@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 人脸动作识别引擎 — 核心算法模块
  *
  * 检测动作：
- *   LONG_BLINK    → 主动长闭眼（时长可配，默认 >= 800ms，闭眼期间即触发）
+ *   LONG_BLINK    → 主动长闭眼（时长可配，默认 >= 800ms，光标模式下睁眼时确认）
  *   DOUBLE_BLINK  → 双眨眼
  *   HEAD_DOWN     → 低头
  *   LOOK_UP       → 抬头
@@ -39,6 +39,7 @@ class FaceAnalyzer(
     private val onFaceLost: () -> Unit,
     private val isActionMapped: (FaceAction) -> Boolean,
     private val useHeadSequences: () -> Boolean,
+    private val confirmLongBlinkOnReopen: () -> Boolean,
     private val onInitFailed: ((Throwable) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 
@@ -60,6 +61,7 @@ class FaceAnalyzer(
     private var isEyesClosed = false
     private var eyesClosedStartTime = 0L
     private var longBlinkFired = false
+    private var waitForReopen = false
     private var lastPhysioBlinkTimestamp = 0L
     private var frameCount = 0L
 
@@ -286,7 +288,7 @@ class FaceAnalyzer(
     }
 
     // ============================================================
-    // 眨眼状态机 — 闭眼达到阈值立即触发，不等睁眼
+    // 眨眼状态机：光标模式在睁眼时确认长闭眼。
     // ============================================================
     private fun handleBlink(eyesClosedNow: Boolean) {
         val now = SystemClock.uptimeMillis()
@@ -297,12 +299,13 @@ class FaceAnalyzer(
                 isEyesClosed = true
                 eyesClosedStartTime = now
                 longBlinkFired = false
+                waitForReopen = confirmLongBlinkOnReopen()
                 Log.d(TAG, "→ 闭眼开始")
             }
             // 闭眼持续中：检查是否达到长闭眼阈值
             if (!longBlinkFired && isBlinkControlEnabled) {
                 val duration = now - eyesClosedStartTime
-                if (duration >= ConfigRepository.tuning.longBlinkMinMs) {
+                if (longBlinkIsReady(duration, ConfigRepository.tuning.longBlinkMinMs, waitForReopen, eyesClosed = true)) {
                     longBlinkFired = true
                     Log.i(TAG, "✓ 触发 LONG_BLINK (闭眼${duration}ms)")
                     emit(FaceAction.LONG_BLINK)
@@ -315,6 +318,12 @@ class FaceAnalyzer(
                 Log.d(TAG, "← 睁眼 (持续${duration}ms)")
                 if (!isBlinkControlEnabled || longBlinkFired) {
                     lastPhysioBlinkTimestamp = 0L
+                } else if (
+                    waitForReopen && confirmLongBlinkOnReopen() &&
+                    longBlinkIsReady(duration, ConfigRepository.tuning.longBlinkMinMs, true, eyesClosed = false)
+                ) {
+                    lastPhysioBlinkTimestamp = 0L
+                    emit(FaceAction.LONG_BLINK)
                 } else if (duration < SHORT_BLINK_MAX_MS) {
                     checkDoubleBlink(now)
                 } else {
@@ -355,6 +364,7 @@ class FaceAnalyzer(
     private fun resetAllStates() {
         isEyesClosed = false
         longBlinkFired = false
+        waitForReopen = false
         isMouthOpened = false
         horizontalAction = null
         verticalAction = null

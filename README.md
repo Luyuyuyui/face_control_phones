@@ -61,7 +61,7 @@ It is designed for people with limited mobility, or for any situation where hand
 
 ## 🎯 Pointer mode
 
-Double-blink or tap **Show pointer** after starting FaceControl. Move your head slightly in the direction you want the arrow to go, then return to neutral to stop. Hold your eyes closed for about 0.8 seconds to click at the arrow tip while the pointer stays visible. Double-blink again to exit and remember the position.
+Double-blink or tap **Show pointer** after starting FaceControl. Move your head slightly in the direction you want the arrow to go, then return to neutral to stop. Hold your eyes closed for about 0.8 seconds, then reopen them to click at the arrow tip. The pointer stays visible. Double-blink again to exit and remember the position.
 
 The overlay outlines a known clickable or long-pressable element when the pointer is over it. Facing the camera with your head centered as you enter pointer mode helps the app calibrate its neutral position.
 
@@ -78,7 +78,7 @@ The overlay outlines a known clickable or long-pressable element when the pointe
 
 Open the project in Android Studio, sync Gradle, and run.
 
-The integrated build is available on both `master` (default) and `main`. Open the matching checkout in Android Studio. The debug build displays version `1.2-cursor` in Android App info.
+The integrated build is available on both `master` (default) and `main`. Open the matching checkout in Android Studio. The debug build displays version `1.2.1-cursor` in Android App info.
 
 Under **Settings**, open **灵敏度** to adjust each direction separately, plus blink timing, pointer speed and compound confirmation time. **实时诊断** shows recognition values while FaceControl is running. Under **手势映射 → 复合头势**, assign actions to alternating left/right or up/down sequences. The defaults are Back and Pause/Resume. A single movement waits for the compound confirmation window when sequences are enabled.
 
@@ -90,7 +90,7 @@ Open FaceControl and follow the main button to grant camera access and enable **
 
 - Tap **Start control** when both permissions are ready. Tap **Stop control** to finish.
 - A FaceControl notification indicates the service is running
-- Tap **Show pointer** or double-blink. Move with your head and hold your eyes closed to click.
+- Tap **Show pointer** or double-blink. Move with your head and hold your eyes closed briefly, then reopen them to click.
 
 ---
 
