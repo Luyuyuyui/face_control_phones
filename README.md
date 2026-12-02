@@ -30,67 +30,45 @@ It is designed for people with limited mobility, or for any situation where hand
 
 ---
 
-## 📸 Gesture Mapping
+## Default gesture mappings
 
-### Portrait Mode (scrolling / browsing)
+These defaults apply with **Settings → 手势映射 (Gesture mappings) → 自定义手势 (Custom gestures)** turned off. The phone’s physical orientation selects the portrait or landscape mappings. An open pointer uses the pointer mappings in either orientation.
 
-| Facial Gesture | Simulated Action | Typical Use |
-| :--- | :--- | :--- |
-| **Head Down** (look down) | Swipe down | Scroll down / refresh |
-| **Head Up** (look up) | Swipe up | Scroll up / next page |
-| **Shake Left** | Swipe left | Back / previous item |
-| **Shake Right** | Swipe right | Forward / next item |
-| **Long Blink** (~0.8s) | Click at the selected point | Confirm / select / pause |
-| **Mouth Open** | Long-press at the selected point | Long-press menu / speed control |
-| **Mouth Close** | Release | Release the long-press |
-| **Double Blink** | Toggle pointer mode | Enter / exit pointer mode |
+| Gesture | Portrait, pointer off | Landscape, pointer off | Pointer on |
+| :--- | :--- | :--- | :--- |
+| Two short blinks | Show the pointer | Show the pointer | Hide the pointer and remember its last position |
+| Close both eyes for about 0.8 seconds | Tap the last selected position or the screen center | Double-tap the screen center | Hold the pointer still and tap its tip when you reopen your eyes |
+| Tilt head down | Swipe down | Swipe down | Move the pointer down |
+| Tilt head up | Swipe up | Swipe up | Move the pointer up |
+| Turn head left | Swipe left | Short swipe left across the middle of the screen | Move the pointer left |
+| Turn head right | Swipe right | Short swipe right across the middle of the screen | Move the pointer right |
+| Open mouth | Long-press the last selected position or the screen center | Long-press the last selected position or the screen center | No action by default |
+| Close mouth | Release any ongoing press | Release any ongoing press | No action by default |
 
-### Landscape Mode (video playback / fullscreen)
+Two short blinks count as a double blink when their ends are roughly **80–700 ms** apart. A normal short blink alone produces no action. To move the pointer, begin with your head centered, tilt slightly, then return to neutral to stop. You can also use **Show pointer** and **Hide pointer** on the home screen. Each player decides how to interpret swipes and double-taps.
 
-| Facial Gesture | Simulated Action | Typical Use |
-| :--- | :--- | :--- |
-| **Head Down** (look down) | Swipe down | Volume / brightness down |
-| **Head Up** (look up) | Swipe up | Volume / brightness up |
-| **Shake Left / Right** | Short horizontal swipe | Seek on compatible players |
-| **Long Blink** (~0.8s) | Double-tap the screen center | Player shortcut where supported |
-| **Mouth Open** | Long-press at the selected point | Player menu / speed control |
-| **Mouth Close** | Release | Release the long-press |
-| **Double Blink** | Toggle pointer mode | Enter / exit pointer mode |
+### Compound head gestures
 
----
+| Sequence | Default action |
+| :--- | :--- |
+| Left → right → left → right, or the reverse | Android Back |
+| Up → down → up → down, or the reverse | Pause or resume face control |
 
-## 🎯 Pointer mode
+Compound gestures run in ordinary control mode. When paused, use the assigned pause/resume sequence or tap **Resume control**. With compound gestures enabled, a single head gesture waits for the confirmation window, which is **650 ms** by default. Configure the two sequences under **Settings → 手势映射 (Gesture mappings) → 复合头势 (Compound head gestures)**.
 
-Double-blink or tap **Show pointer** after starting FaceControl. Move your head slightly in the direction you want the arrow to go, then return to neutral to stop. Hold your eyes closed for about 0.8 seconds, then reopen them to click at the arrow tip. The pointer stays visible. Double-blink again to exit and remember the position.
+### Custom gestures and sensitivity
 
-The overlay outlines a known clickable or long-pressable element when the pointer is over it. Facing the camera with your head centered as you enter pointer mode helps the app calibrate its neutral position.
+Enable **自定义手势 (Custom gestures)** under **手势映射 (Gesture mappings)**. Pick a tab to edit **竖屏 (Portrait)**, **横屏 (Landscape)** or **光标模式 (Pointer)**. The **灵敏度 (Sensitivity)** tab adjusts blink thresholds and timing, individual head-direction thresholds, mouth sensitivity, pointer speed and the compound confirmation window. **实时诊断 (Live diagnostics)** displays the detected values while FaceControl is running.
 
 ---
 
-## 🚀 Quick Start
+## Quick start
 
-### Requirements
+1. Download the signed APK from [GitHub Releases](https://github.com/Luyuyuyui/face_control_phones/releases/latest) and install it on an ARM Android 8.0+ device. To build from source, open this project in Android Studio and sync Gradle.
+2. Open FaceControl, grant camera access and enable **FaceControl Service** in Android Accessibility settings. Return to the app.
+3. Tap **Start control**, then use facial gestures or **Show pointer**. Tap **Stop control** to finish.
 
-- Android 8.0+ (API 26+)
-- A physical device is recommended (emulators have limited camera support)
-
-### 1. Build
-
-Open the project in Android Studio, sync Gradle, and run.
-
-The integrated build is available on both `master` (default) and `main`. Open the matching checkout in Android Studio. The debug build displays version `1.2.1-cursor` in Android App info.
-
-Under **Settings**, open **灵敏度** to adjust each direction separately, plus blink timing, pointer speed and compound confirmation time. **实时诊断** shows recognition values while FaceControl is running. Under **手势映射 → 复合头势**, assign actions to alternating left/right or up/down sequences. The defaults are Back and Pause/Resume. A single movement waits for the compound confirmation window when sequences are enabled.
-
-### 2. First-time Setup
-
-Open FaceControl and follow the main button to grant camera access and enable **FaceControl Service** in Android Accessibility settings. The service sends clicks and swipes to other apps and displays the pointer. Return to FaceControl after enabling it.
-
-### 3. Start Using
-
-- Tap **Start control** when both permissions are ready. Tap **Stop control** to finish.
-- A FaceControl notification indicates the service is running
-- Tap **Show pointer** or double-blink. Move with your head and hold your eyes closed briefly, then reopen them to click.
+The public APK uses a release signing key. Android requires uninstalling a differently signed debug build before installing the public APK over it. Uninstalling clears the local gesture settings.
 
 ---
 
@@ -105,7 +83,7 @@ app/
     │   ├── FaceMath.kt                         # Pure math utilities (EAR, distance)
     │   ├── FaceControlForegroundService.kt     # Foreground service + CameraX pipeline + gesture dispatch
     │   ├── FaceAccessibilityService.kt         # Gesture execution + interactive-element detection
-    │   ├── CursorOverlayView.kt             # Crosshair overlay + target highlighting
+    │   ├── CursorOverlayView.kt             # Pointer overlay + target highlighting
     │   └── ui/theme/                           # Compose theme (Color, Theme, Typography)
     └── assets/
         └── face_landmarker.task                # MediaPipe face landmarker model
@@ -120,8 +98,8 @@ app/
 Uses EAR (Eye Aspect Ratio) computed from 6 landmarks per eye. The eye is considered closed when EAR drops below a fraction of an adaptive baseline. Blink duration determines the action:
 
 - **< 300ms** → natural blink (participates in double-blink detection)
-- **300–800ms** → ignored (anti-mistouch zone)
-- **≥ 800ms** → deliberate long blink (click)
+- **300 to under 800 ms** → ignored at default settings
+- **≥ 800 ms** → deliberate long blink (the mapping depends on the current mode)
 
 A double blink is two short blinks with a gap of roughly 80–700ms.
 
