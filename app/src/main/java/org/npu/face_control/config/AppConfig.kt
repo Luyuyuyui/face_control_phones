@@ -64,8 +64,17 @@ data class AppConfig(
     val sensitivity: SensitivitySettings = SensitivitySettings.DEFAULT,
     val portraitMap: Map<FaceAction, GestureBehavior> = DEFAULT_PORTRAIT,
     val landscapeMap: Map<FaceAction, GestureBehavior> = DEFAULT_LANDSCAPE,
-    val crosshairMap: Map<FaceAction, GestureBehavior> = DEFAULT_CROSSHAIR
+    val crosshairMap: Map<FaceAction, GestureBehavior> = DEFAULT_CROSSHAIR,
+    val customSensitivityEnabled: Boolean = customModeEnabled
 ) {
+    fun effective(): AppConfig {
+        val mappings = if (customModeEnabled) this else DEFAULT
+        return mappings.copy(
+            sensitivity = if (customSensitivityEnabled) sensitivity else SensitivitySettings.DEFAULT,
+            customSensitivityEnabled = customSensitivityEnabled
+        )
+    }
+
     companion object {
         /** 竖屏默认映射 —— 等价于改造前的 handlePortraitMode */
         val DEFAULT_PORTRAIT: Map<FaceAction, GestureBehavior> = mapOf(

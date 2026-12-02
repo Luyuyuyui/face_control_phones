@@ -1,57 +1,60 @@
 package org.npu.face_control.ui.theme
 
-import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFFFFB593),
+    onPrimary = Color(0xFF552713),
+    primaryContainer = Color(0xFF633420),
+    onPrimaryContainer = Color(0xFFFFD9C8),
+    secondary = Color(0xFFE9C6A8),
+    onSecondary = Color(0xFF3C2517),
+    secondaryContainer = Color(0xFF4E3428),
+    onSecondaryContainer = Color(0xFFFFDBCA),
+    tertiary = Color(0xFFBED3A1),
+    tertiaryContainer = Color(0xFF324328),
+    onTertiaryContainer = Color(0xFFDAE9C9),
+    background = Color(0xFF211814),
+    onBackground = Color(0xFFF9E8DE),
+    surface = Color(0xFF281E19),
+    surfaceContainer = Color(0xFF352621),
+    onSurface = Color(0xFFF9E8DE),
+    onSurfaceVariant = Color(0xFFDBC4B7),
+    outline = Color(0xFFAA8D80),
+    outlineVariant = Color(0xFF604940)
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF933F28),
     onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFDBCA),
+    onPrimaryContainer = Color(0xFF572919),
+    secondary = Color(0xFF795743),
     onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    secondaryContainer = Color(0xFFF2DFCF),
+    onSecondaryContainer = Color(0xFF4B3023),
+    tertiary = Color(0xFF406038),
+    tertiaryContainer = Color(0xFFE3ECCD),
+    onTertiaryContainer = Color(0xFF304B26),
+    background = Color(0xFFFFF8EF),
+    onBackground = Color(0xFF352720),
+    surface = Color(0xFFFFFBF6),
+    surfaceContainer = Color(0xFFF7EBDD),
+    onSurface = Color(0xFF352720),
+    onSurfaceVariant = Color(0xFF6B5144),
+    outline = Color(0xFF97786D),
+    outlineVariant = Color(0xFFE4CDBF)
 )
 
 @Composable
-fun FaceControlTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
+fun FaceControlTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) DarkColors else LightColors,
         typography = Typography,
         content = content
     )

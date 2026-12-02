@@ -46,3 +46,7 @@ object FaceMath {
         return (v1 + v2) / (2f * h)
     }
 }
+
+/** Preserve the configured distance at 30 FPS while smoothing out frame-rate changes. */
+internal fun cursorDistance(stepAt30Fps: Float, elapsedMs: Long): Float =
+    stepAt30Fps * (elapsedMs.coerceIn(0L, 100L) * 0.03f)

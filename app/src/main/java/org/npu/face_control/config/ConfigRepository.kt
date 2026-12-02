@@ -67,7 +67,7 @@ object ConfigRepository {
 
     private fun recompute() {
         val c = storedConfig
-        effectiveConfig = if (c.customModeEnabled) c else AppConfig.DEFAULT
+        effectiveConfig = c.effective()
         tuning = effectiveConfig.sensitivity.toTuning()
     }
 
@@ -75,6 +75,7 @@ object ConfigRepository {
 
     private fun encode(c: AppConfig): JSONObject = JSONObject().apply {
         put("customModeEnabled", c.customModeEnabled)
+        put("customSensitivityEnabled", c.customSensitivityEnabled)
         put("sensitivity", JSONObject().apply {
             put("earCloseSensitivity", c.sensitivity.earCloseSensitivity.toDouble())
             put("longBlinkMs", c.sensitivity.longBlinkMs)
@@ -102,6 +103,9 @@ object ConfigRepository {
         val s = root.optJSONObject("sensitivity")
         return AppConfig(
             customModeEnabled = root.optBoolean("customModeEnabled", false),
+            customSensitivityEnabled = root.optBoolean(
+                "customSensitivityEnabled", root.optBoolean("customModeEnabled", false)
+            ),
             sensitivity = SensitivitySettings(
                 earCloseSensitivity = s?.optDouble("earCloseSensitivity", sd.earCloseSensitivity.toDouble())?.toFloat() ?: sd.earCloseSensitivity,
                 longBlinkMs = s?.optLong("longBlinkMs", sd.longBlinkMs) ?: sd.longBlinkMs,

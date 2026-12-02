@@ -171,16 +171,17 @@ class CrosshairOverlayView(
     }
 
     companion object {
-        fun createAndAttach(context: Context, screenW: Int, screenH: Int): CrosshairOverlayView {
+        fun createAndAttach(context: android.accessibilityservice.AccessibilityService, screenW: Int, screenH: Int): CrosshairOverlayView {
             val view = CrosshairOverlayView(context, screenW, screenH)
             val params = WindowManager.LayoutParams().apply {
-                type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 // FLAG_LAYOUT_IN_SCREEN / NO_LIMITS：窗口坐标系对齐整个屏幕（含状态栏）
                 flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                if (android.os.Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
                 format = PixelFormat.TRANSLUCENT
                 width = WindowManager.LayoutParams.MATCH_PARENT
                 height = WindowManager.LayoutParams.MATCH_PARENT

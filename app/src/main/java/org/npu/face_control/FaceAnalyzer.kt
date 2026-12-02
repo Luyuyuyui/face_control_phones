@@ -3,8 +3,7 @@ package org.npu.face_control
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.camera.core.ExperimentalGetImage
@@ -35,6 +34,8 @@ class FaceAnalyzer(
     context: Context,
     private val onActionDetected: (FaceAction) -> Unit,
     private val onHeadDirection: ((Float, Float) -> Unit)? = null,
+    private val onFaceLost: () -> Unit,
+    private val isActionMapped: (FaceAction) -> Boolean,
     private val onInitFailed: ((Throwable) -> Unit)? = null
 ) : ImageAnalysis.Analyzer {
 
@@ -46,14 +47,12 @@ class FaceAnalyzer(
         // 双眨眼两段间隔窗口（放宽以提高灵敏度）
         private const val DOUBLE_BLINK_MIN_INTERVAL = 80L
         private const val BLINK_DISABLE_DURATION_MS = 1000L
-        private const val SHAKE_LOCK_DURATION_MS = 1000L
-        private const val FACE_LOST_TIMEOUT_MS = 2000L
+        private const val FACE_LOST_TIMEOUT_MS = 650L
         // 自适应 EAR 基数采集：每 N 帧统计一次平均值
         private const val EAR_BASELINE_INTERVAL = 120
     }
 
     private var faceLandmarker: FaceLandmarker? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     // 眨眼状态
     private var isEyesClosed = false
@@ -62,13 +61,7 @@ class FaceAnalyzer(
     private var lastPhysioBlinkTimestamp = 0L
     private var frameCount = 0L
 
-    @Volatile private var isBlinkControlEnabled = true
-
-    /** 准心模式下置为 false，屏蔽低头/摇头/张嘴等非眨眼动作的派发（双击眨眼仍有效） */
-    @Volatile var nonBlinkActionsEnabled = true
-
-    /** 准心模式下置为 false，屏蔽长闭眼点击（双击眨眼仍有效） */
-    @Volatile var longBlinkEnabled = true
+    private var blinkSuppressedUntil = 0L
 
     // 自适应 EAR 基线
     private var earBaseline = 0.25f  // 默认睁眼 EAR 典型值，会动态更新
@@ -76,16 +69,10 @@ class FaceAnalyzer(
     private var earSampleCount = 0
 
     // 其他动作
-    private var isShakeLocked = false
+    private var horizontalAction: FaceAction? = null
+    private var verticalAction: FaceAction? = null
     private var isMouthOpened = false
-    private var isHeadDownLocked = false
-    private var isHeadUpLocked = false
     private var lastFaceDetectedTime = 0L
-
-    private val enableBlinkRunnable = Runnable { isBlinkControlEnabled = true }
-    private val unlockShakeRunnable = Runnable { isShakeLocked = false }
-    private val unlockHeadDownRunnable = Runnable { isHeadDownLocked = false }
-    private val unlockHeadUpRunnable = Runnable { isHeadUpLocked = false }
 
     @Volatile private var isReleased = false
 
@@ -127,13 +114,16 @@ class FaceAnalyzer(
     private fun processResult(result: FaceLandmarkerResult) {
         if (isReleased) return
         val landmarksList = result.faceLandmarks()
+        val now = SystemClock.uptimeMillis()
         if (landmarksList.isNullOrEmpty()) {
-            if (System.currentTimeMillis() - lastFaceDetectedTime > FACE_LOST_TIMEOUT_MS) {
+            if (lastFaceDetectedTime != 0L && now - lastFaceDetectedTime > FACE_LOST_TIMEOUT_MS) {
                 resetAllStates()
+                lastFaceDetectedTime = 0L
+                onFaceLost()
             }
             return
         }
-        lastFaceDetectedTime = System.currentTimeMillis()
+        lastFaceDetectedTime = now
         val landmarks = landmarksList[0]
         val th = ConfigRepository.tuning
 
@@ -144,7 +134,7 @@ class FaceAnalyzer(
 
         frameCount++
         // 自适应基线更新
-        if (!isEyesClosed) {
+        if (!isEyesClosed && avgEar >= earBaseline * th.earCloseRatio) {
             earSampleSum += avgEar
             earSampleCount++
             if (earSampleCount >= EAR_BASELINE_INTERVAL) {
@@ -174,11 +164,13 @@ class FaceAnalyzer(
         val faceWidth = leftFaceEdge.x() - rightFaceEdge.x()
         if (faceWidth > 0) {
             val ratio = (nose.x() - rightFaceEdge.x()) / faceWidth
-            if (ratio > th.shakeLeftRatio) {
-                triggerShake(FaceAction.SHAKE_LEFT)
-            } else if (ratio < th.shakeRightRatio) {
-                triggerShake(FaceAction.SHAKE_RIGHT)
+            val next = when {
+                ratio > th.shakeLeftRatio -> FaceAction.SHAKE_LEFT
+                ratio < th.shakeRightRatio -> FaceAction.SHAKE_RIGHT
+                else -> null
             }
+            if (next != null && horizontalAction == null) dispatchNonBlinkAction(next)
+            horizontalAction = next
 
             if (ratio > th.crosshairShakeLeftRatio) {
                 headDx = -1f
@@ -191,13 +183,13 @@ class FaceAnalyzer(
         val faceHeight = dist(forehead, chin)
         if (faceHeight > 0) {
             val nodRatio = (nose.y() - forehead.y()) / faceHeight
-            if (nodRatio > th.nodRatio) {
-                triggerHeadDown()
-            } else if (nodRatio < th.lookUpRatio) {
-                triggerLookUp()
-            } else {
-                isHeadDownLocked = false; isHeadUpLocked = false
+            val next = when {
+                nodRatio > th.nodRatio -> FaceAction.HEAD_DOWN
+                nodRatio < th.lookUpRatio -> FaceAction.LOOK_UP
+                else -> null
             }
+            if (next != null && verticalAction == null) dispatchNonBlinkAction(next)
+            verticalAction = next
 
             if (nodRatio > th.crosshairNodRatio) {
                 headDy = 1f
@@ -227,8 +219,9 @@ class FaceAnalyzer(
     // 眨眼状态机 — 闭眼达到阈值立即触发，不等睁眼
     // ============================================================
     private fun handleBlink(eyesClosedNow: Boolean) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
 
+        val isBlinkControlEnabled = now >= blinkSuppressedUntil
         if (eyesClosedNow) {
             if (!isEyesClosed) {
                 isEyesClosed = true
@@ -237,7 +230,7 @@ class FaceAnalyzer(
                 Log.d(TAG, "→ 闭眼开始")
             }
             // 闭眼持续中：检查是否达到长闭眼阈值
-            if (!longBlinkFired && isBlinkControlEnabled && longBlinkEnabled) {
+            if (!longBlinkFired && isBlinkControlEnabled) {
                 val duration = now - eyesClosedStartTime
                 if (duration >= ConfigRepository.tuning.longBlinkMinMs) {
                     longBlinkFired = true
@@ -272,49 +265,22 @@ class FaceAnalyzer(
         }
     }
 
-    private fun triggerShake(action: FaceAction) {
-        if (isShakeLocked) return
-        isShakeLocked = true
-        dispatchNonBlinkAction(action)
-        mainHandler.postDelayed(unlockShakeRunnable, SHAKE_LOCK_DURATION_MS)
-    }
-
-    private fun triggerHeadDown() {
-        if (isHeadDownLocked) return
-        isHeadDownLocked = true
-        dispatchNonBlinkAction(FaceAction.HEAD_DOWN)
-        mainHandler.postDelayed(unlockHeadDownRunnable, SHAKE_LOCK_DURATION_MS)
-    }
-
-    private fun triggerLookUp() {
-        if (isHeadUpLocked) return
-        isHeadUpLocked = true
-        dispatchNonBlinkAction(FaceAction.LOOK_UP)
-        mainHandler.postDelayed(unlockHeadUpRunnable, SHAKE_LOCK_DURATION_MS)
-    }
-
     private fun dispatchNonBlinkAction(action: FaceAction) {
-        if (!nonBlinkActionsEnabled) return
+        if (!isActionMapped(action)) return
         onActionDetected(action)
-        disableBlinkTemporarily()
-    }
-
-    private fun disableBlinkTemporarily() {
-        isBlinkControlEnabled = false
+        blinkSuppressedUntil = SystemClock.uptimeMillis() + BLINK_DISABLE_DURATION_MS
         isEyesClosed = false
         longBlinkFired = false
         lastPhysioBlinkTimestamp = 0L
-        mainHandler.removeCallbacks(enableBlinkRunnable)
-        mainHandler.postDelayed(enableBlinkRunnable, BLINK_DISABLE_DURATION_MS)
     }
 
     private fun resetAllStates() {
         isEyesClosed = false
         longBlinkFired = false
         isMouthOpened = false
-        isShakeLocked = false
-        isHeadDownLocked = false
-        isHeadUpLocked = false
+        horizontalAction = null
+        verticalAction = null
+        blinkSuppressedUntil = 0L
         lastPhysioBlinkTimestamp = 0L
         earSampleSum = 0f; earSampleCount = 0
     }
@@ -330,7 +296,6 @@ class FaceAnalyzer(
 
     fun close() {
         isReleased = true
-        mainHandler.removeCallbacksAndMessages(null)
         try { faceLandmarker?.close() } catch (e: Throwable) { Log.e(TAG, "关闭失败", e) }
         faceLandmarker = null
     }

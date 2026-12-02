@@ -1,126 +1,159 @@
 package org.npu.face_control
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Toast
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import org.npu.face_control.config.ConfigRepository
+import org.npu.face_control.ui.HomeScreen
 import org.npu.face_control.ui.SettingsScreen
 import org.npu.face_control.ui.theme.FaceControlTheme
 
 class MainActivity : ComponentActivity() {
+    private var hasCamera by mutableStateOf(false)
+    private var setupMessage by mutableStateOf<String?>(null)
+    private var askedCamera = false
+    private var startWhenConnected = false
 
-    private val requestPermissionLauncher = registerForActivityResult(
+    private val requestCamera = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { isGranted: Boolean ->
-        if (isGranted) {
-            Toast.makeText(this, "Camera permission granted", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "Camera permission denied", Toast.LENGTH_SHORT).show()
+    ) { granted ->
+        refreshCameraPermission()
+        if (granted) startOrRequestAccess()
+        else setupMessage = "需要允许使用前置相机，才能识别面部动作。"
+    }
+
+    private val openAccessibility = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val expected = ComponentName(this, FaceAccessibilityService::class.java)
+        val manager = getSystemService(AccessibilityManager::class.java)
+        startWhenConnected = FaceAccessibilityService.connected.value ||
+            manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                val service = it.resolveInfo.serviceInfo
+                ComponentName(service.packageName, service.name) == expected
+            }
+        if (!startWhenConnected) {
+            setupMessage = "请在无障碍设置中找到并开启 FaceControl。"
+        } else if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            startAfterSetup()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         ConfigRepository.init(applicationContext)
+        askedCamera = savedInstanceState?.getBoolean("askedCamera") ?: false
+        startWhenConnected = savedInstanceState?.getBoolean("startWhenConnected") ?: false
+        lifecycleScope.launch {
+            FaceAccessibilityService.connected.collect {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) startAfterSetup()
+            }
+        }
         setContent {
             FaceControlTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    var showSettings by rememberSaveable { mutableStateOf(false) }
-                    if (showSettings) {
-                        SettingsScreen(onBack = { showSettings = false })
-                    } else {
-                        MainScreen(
-                            onStartService = { startFaceControlService() },
-                            onOpenAccessibility = { openAccessibilitySettings() },
-                            onOpenOverlay = { openOverlaySettings() },
-                            onRequestCamera = { requestPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                            onOpenSettings = { showSettings = true }
-                        )
-                    }
+                var showSettings by rememberSaveable { mutableStateOf(false) }
+                val status by FaceControlForegroundService.status.collectAsState()
+                val connected by FaceAccessibilityService.connected.collectAsState()
+                if (showSettings) {
+                    SettingsScreen(onBack = { showSettings = false })
+                } else {
+                    HomeScreen(
+                        status = status,
+                        hasCamera = hasCamera,
+                        hasAccessibility = connected,
+                        message = setupMessage,
+                        onPrimaryAction = ::handlePrimaryAction,
+                        onSettings = { showSettings = true }
+                    )
                 }
             }
         }
     }
 
-    private fun startFaceControlService() {
+    override fun onResume() {
+        super.onResume()
+        refreshCameraPermission()
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        startAfterSetup()
+    }
+
+    private fun startAfterSetup() {
+        if (!startWhenConnected || !FaceAccessibilityService.connected.value) return
+        startWhenConnected = false
+        startFaceControl()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("askedCamera", askedCamera)
+        outState.putBoolean("startWhenConnected", startWhenConnected)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun refreshCameraPermission() {
+        hasCamera = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun handlePrimaryAction() {
+        setupMessage = null
         val intent = Intent(this, FaceControlForegroundService::class.java)
-        startForegroundService(intent)
+        when (FaceControlForegroundService.status.value) {
+            FaceControlForegroundService.Status.RUNNING, FaceControlForegroundService.Status.STARTING ->
+                stopService(intent)
+            else -> startOrRequestAccess()
+        }
     }
 
-    private fun openAccessibilitySettings() {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-        startActivity(intent)
+    private fun startOrRequestAccess() {
+        refreshCameraPermission()
+        when {
+            !hasCamera -> {
+                if (askedCamera && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                } else {
+                    askedCamera = true
+                    requestCamera.launch(Manifest.permission.CAMERA)
+                }
+            }
+            !FaceAccessibilityService.connected.value -> {
+                openAccessibility.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            else -> startFaceControl()
+        }
     }
 
-    private fun openOverlaySettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        startActivity(intent)
-    }
-}
+    private fun startFaceControl() {
+        if (!hasCamera || !FaceAccessibilityService.connected.value ||
+            FaceControlForegroundService.status.value == FaceControlForegroundService.Status.RUNNING ||
+            FaceControlForegroundService.status.value == FaceControlForegroundService.Status.STARTING
+        ) return
 
-@Composable
-fun MainScreen(
-    onStartService: () -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onOpenOverlay: () -> Unit,
-    onRequestCamera: () -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(text = "FaceControl MVP", style = MaterialTheme.typography.headlineMedium)
-        Spacer(modifier = Modifier.height(32.dp))
-
-        Button(onClick = onRequestCamera, modifier = Modifier.fillMaxWidth()) {
-            Text("1. Request Camera Permission")
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Button(onClick = onOpenAccessibility, modifier = Modifier.fillMaxWidth()) {
-            Text("2. Enable Accessibility Service")
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Button(onClick = onOpenOverlay, modifier = Modifier.fillMaxWidth()) {
-            Text("3. Enable Overlay Permission")
-        }
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Button(
-            onClick = onStartService,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-        ) {
-            Text("START FACECONTROL")
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
-            Text("SETTINGS / 手势设置")
+        setupMessage = null
+        try {
+            startForegroundService(Intent(this, FaceControlForegroundService::class.java))
+        } catch (error: RuntimeException) {
+            setupMessage = "暂时无法启动面控，请保持本页打开并重试。"
         }
     }
 }

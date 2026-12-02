@@ -83,19 +83,13 @@ The frames highlight the actual interactive element detected under the cursor, s
 
 Open the project in Android Studio, sync Gradle, and run.
 
-### 2. Grant Permissions
+### 2. First-time Setup
 
-Manually enable the following in system settings:
-
-1. **Camera** — for real-time face capture
-2. **Display over other apps** (system alert window) — for the crosshair overlay
-3. **Accessibility Service** — find "FaceControl Service" and enable it, so the app can simulate global gestures and detect interactive elements
-
-> ⚠️ After changing the accessibility service configuration, you may need to toggle the service off and on (or reinstall the app) for the new configuration to take effect.
+Open FaceControl and follow the main button to grant camera access and enable **FaceControl Service** in Android Accessibility settings. The service sends clicks and swipes to other apps and displays the crosshair. Return to FaceControl after enabling it.
 
 ### 3. Start Using
 
-- Tap "START FACECONTROL" to activate the camera and gesture detection
+- Tap **开始面控** (Start FaceControl) when both permissions are ready. To stop, return to the home screen and tap **停止面控** (Stop FaceControl).
 - A "FaceControl is active" notification indicates the service is running
 - Double-blink to enter crosshair mode, tilt your head to position the cursor, and double-blink again to confirm
 

@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** 命中检测结果：点击/长按实际命中目标矩形 */
 data class HitTestResult(
@@ -17,81 +19,50 @@ data class HitTestResult(
 
 class FaceAccessibilityService : AccessibilityService() {
 
-    private var currentStroke: GestureDescription.StrokeDescription? = null
     private val handler = Handler(Looper.getMainLooper())
-    private var isPressing = false
+    private var activePress: ContinuousPress? = null
+    private var tapSequence = 0
 
-    /** 双击两次点击之间的间隔（毫秒）：需大于系统合并不到的最小间隔，且小于应用双击判定阈值 */
-    private val DOUBLE_CLICK_GAP_MS = 70L
+    private class ContinuousPress(val path: Path) {
+        var releaseRequested = false
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() = stopPendingActions()
 
-    fun performClickAction(x: Float, y: Float) {
+    private fun performClickAction(x: Float, y: Float, onComplete: (() -> Unit)? = null) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 100)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 40)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    /**
-     * 智能点击：优先对「光标正下方」的最小可点击元素执行 ACTION_CLICK；
-     * 若该元素不可点击则点击其边界中心，再不行就精确坐标点击。
-     * 关键：以「包含光标的最小节点」为准，而不是按半径找最近节点，避免吸附到相邻按钮。
-     */
-    fun performSmartClick(x: Float, y: Float) {
-        val root = rootInActiveWindow
-        if (root == null) {
-            performClickAction(x, y)
-            return
-        }
-        val leaf = findSmallestContaining(root, x, y)
-        if (leaf == null) {
-            performClickAction(x, y)
-            return
-        }
-        val clickable = findActionableSelfOrAncestor(leaf) { it.isClickable }
-        if (clickable != null) {
-            clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            if (clickable !== leaf) leaf.recycle()
-            clickable.recycle()
-            return
-        }
-        val rect = Rect()
-        leaf.getBoundsInScreen(rect)
-        leaf.recycle()
-        performClickAction(rect.exactCenterX(), rect.exactCenterY())
-    }
-
-    /**
-     * 智能双击：解析光标正下方最小可点击元素的中心，连发两次真实点击手势（间隔 DOUBLE_CLICK_GAP_MS）。
-     * 相比连续两次 ACTION_CLICK，真实点击序列既能触发两次 onClick，也能被 GestureDetector.onDoubleTap 识别。
-     */
-    fun performSmartDoubleClick(x: Float, y: Float) {
-        val root = rootInActiveWindow
-        var tx = x
-        var ty = y
-        if (root != null) {
-            val leaf = findSmallestContaining(root, x, y)
-            if (leaf != null) {
-                val clickable = findActionableSelfOrAncestor(leaf) { it.isClickable }
-                val rect = Rect()
-                if (clickable != null) {
-                    clickable.getBoundsInScreen(rect)
-                    clickable.recycle()
-                } else {
-                    leaf.getBoundsInScreen(rect)
-                }
-                leaf.recycle()
-                if (rect.width() > 0 && rect.height() > 0) {
-                    tx = rect.exactCenterX()
-                    ty = rect.exactCenterY()
-                }
+        val callback = onComplete?.let {
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = it()
             }
         }
-        performClickAction(tx, ty)
-        handler.postDelayed({ performClickAction(tx, ty) }, DOUBLE_CLICK_GAP_MS)
+        dispatchGesture(gesture, callback, handler)
+    }
+
+    /**
+     * 优先执行控件点击。没有可点击节点或控件拒绝操作时，点击准心的真实坐标。
+     */
+    fun performSmartClick(x: Float, y: Float) {
+        val leaf = rootInActiveWindow?.let { findSmallestContaining(it, x, y) }
+        val clickable = leaf?.let { findActionableSelfOrAncestor(it) { node -> node.isClickable } }
+        val clicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        if (clickable !== leaf) clickable?.recycle()
+        leaf?.recycle()
+        if (!clicked) performClickAction(x, y)
+    }
+
+    /** Wait for the first tap to complete before sending the second at the cursor. */
+    fun performDoubleClick(x: Float, y: Float) {
+        val sequence = ++tapSequence
+        performClickAction(x, y) {
+            handler.postDelayed({
+                if (tapSequence == sequence && instance === this) performClickAction(x, y)
+            }, 70L)
+        }
     }
 
     /**
@@ -110,19 +81,6 @@ class FaceAccessibilityService : AccessibilityService() {
         if (longClickable !== leaf) leaf.recycle()
         longClickable.recycle()
         return ok
-    }
-
-    /**
-     * 返回 (x,y) 处应按压的目标点：优先取光标正下方最小节点的边界中心，否则原坐标。
-     * 供持续按压回退时使用，让落点吸附到元素中心。
-     */
-    fun resolveTargetPoint(x: Float, y: Float): Pair<Float, Float> {
-        val root = rootInActiveWindow ?: return x to y
-        val leaf = findSmallestContaining(root, x, y) ?: return x to y
-        val rect = Rect()
-        leaf.getBoundsInScreen(rect)
-        leaf.recycle()
-        return rect.exactCenterX() to rect.exactCenterY()
     }
 
     /**
@@ -254,52 +212,52 @@ class FaceAccessibilityService : AccessibilityService() {
         return null
     }
 
-    // 开始持续按压
     fun startContinuousPress(x: Float, y: Float) {
-        if (isPressing) return
-        isPressing = true
-        
-        val path = Path().apply { moveTo(x, y) }
-        // 初始按压
-        currentStroke = GestureDescription.StrokeDescription(path, 0, 200, true)
-        val gesture = GestureDescription.Builder().addStroke(currentStroke!!).build()
-        dispatchGesture(gesture, object : GestureResultCallback() {
+        if (activePress != null) return
+        val press = ContinuousPress(Path().apply { moveTo(x, y) })
+        activePress = press
+        dispatchPressSegment(press, GestureDescription.StrokeDescription(press.path, 0, 100, true), false)
+    }
+
+    private fun dispatchPressSegment(
+        press: ContinuousPress,
+        stroke: GestureDescription.StrokeDescription,
+        finalSegment: Boolean
+    ) {
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                if (isPressing) {
-                    continuePress(x, y)
+                if (activePress !== press) return
+                if (finalSegment) {
+                    activePress = null
+                } else {
+                    val release = press.releaseRequested
+                    val next = stroke.continueStroke(press.path, 0, if (release) 16L else 100L, !release)
+                    dispatchPressSegment(press, next, release)
                 }
             }
-        }, null)
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (activePress === press) activePress = null
+            }
+        }, handler)
+        if (!accepted && activePress === press) activePress = null
     }
 
-    // 续期按压
-    private fun continuePress(x: Float, y: Float) {
-        if (!isPressing) return
-        
+    fun stopContinuousPress() {
+        activePress?.releaseRequested = true
+    }
+
+    fun stopPendingActions() {
+        tapSequence++
+        stopContinuousPress()
+    }
+
+    fun performTouchLongClick(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        currentStroke = currentStroke?.continueStroke(path, 0, 200, true)
-        currentStroke?.let {
-            val gesture = GestureDescription.Builder().addStroke(it).build()
-            dispatchGesture(gesture, object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    handler.postDelayed({
-                        if (isPressing) continuePress(x, y)
-                    }, 10)
-                }
-            }, null)
-        }
-    }
-
-    // 停止按压
-    fun stopContinuousPress(x: Float, y: Float) {
-        isPressing = false
-        currentStroke?.let {
-            val path = Path().apply { moveTo(x, y) }
-            val lastStroke = it.continueStroke(path, 0, 100, false)
-            val gesture = GestureDescription.Builder().addStroke(lastStroke).build()
-            dispatchGesture(gesture, null, null)
-            currentStroke = null
-        }
+        val duration = android.view.ViewConfiguration.getLongPressTimeout().toLong() + 100L
+        val stroke = GestureDescription.StrokeDescription(path, 0, duration)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, handler)
     }
 
     fun performSwipeAction(startX: Float, startY: Float, endX: Float, endY: Float) {
@@ -313,16 +271,25 @@ class FaceAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        var instance: FaceAccessibilityService? = null
+        @Volatile var instance: FaceAccessibilityService? = null
+            private set
+        private val connection = MutableStateFlow(false)
+        val connected = connection.asStateFlow()
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        connection.value = true
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
-        instance = null
+        stopPendingActions()
+        if (instance === this) {
+            instance = null
+            connection.value = false
+            stopService(android.content.Intent(this, FaceControlForegroundService::class.java))
+        }
         return super.onUnbind(intent)
     }
 }

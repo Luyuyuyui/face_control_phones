@@ -8,13 +8,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -30,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,9 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.npu.face_control.FaceAnalyzer.FaceAction
-import org.npu.face_control.config.AppConfig
 import org.npu.face_control.config.ConfigRepository
 import org.npu.face_control.config.GestureBehavior
+import org.npu.face_control.config.SensitivitySettings
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -77,184 +83,136 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     BackHandler(onBack = onBack)
 
     var config by remember { mutableStateOf(ConfigRepository.stored()) }
-    var tab by remember { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var confirmReset by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("手势设置") },
-                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }
+                title = { Text("手势设置", fontWeight = FontWeight.SemiBold) },
+                navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // ---------- 自定义模式开关 ----------
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("自定义模式", fontWeight = FontWeight.Bold)
-                        Text(
-                            if (config.customModeEnabled) "已开启：使用下面的映射与灵敏度"
-                            else "已关闭：使用内置默认手势",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = config.customModeEnabled,
-                        onCheckedChange = { on ->
-                            config = config.copy(customModeEnabled = on)
-                            ConfigRepository.save(config)
+        Surface(Modifier.fillMaxSize().padding(padding), color = MaterialTheme.colorScheme.background) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+                    TabRow(selectedTabIndex = page, containerColor = MaterialTheme.colorScheme.background) {
+                        listOf("手势映射", "灵敏度").forEachIndexed { index, label ->
+                            Tab(selected = page == index, onClick = { page = index }, text = { Text(label) })
                         }
-                    )
-                }
-            }
-
-            // ---------- 映射表：竖屏 / 横屏 / 准心 ----------
-            Text("手势映射", fontWeight = FontWeight.Bold)
-            TabRow(selectedTabIndex = tab) {
-                listOf("竖屏", "横屏", "准心").forEachIndexed { index, title ->
-                    Tab(
-                        selected = tab == index,
-                        onClick = { tab = index },
-                        text = { Text(title) }
-                    )
-                }
-            }
-
-            val currentMap = when (tab) {
-                0 -> config.portraitMap
-                1 -> config.landscapeMap
-                else -> config.crosshairMap
-            }
-            ACTION_KEYS.forEach { action ->
-                ActionMappingRow(
-                    label = actionLabel(action),
-                    selected = currentMap[action] ?: GestureBehavior.NONE
-                ) { behavior ->
-                    val newMap = currentMap.toMutableMap().apply { put(action, behavior) }
-                    config = when (tab) {
-                        0 -> config.copy(portraitMap = newMap)
-                        1 -> config.copy(landscapeMap = newMap)
-                        else -> config.copy(crosshairMap = newMap)
                     }
-                    ConfigRepository.save(config)
+                    androidx.compose.runtime.key(page) {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (page == 0) {
+                                SettingSwitch(
+                                    "自定义手势",
+                                    "为竖屏、横屏和准心指定操作。",
+                                    config.customModeEnabled
+                                ) { enabled ->
+                                    config = config.copy(customModeEnabled = enabled)
+                                    ConfigRepository.save(config)
+                                }
+                                TabRow(selectedTabIndex = mode, containerColor = MaterialTheme.colorScheme.background) {
+                                    listOf("竖屏", "横屏", "准心").forEachIndexed { index, label ->
+                                        Tab(selected = mode == index, onClick = { mode = index }, text = { Text(label) })
+                                    }
+                                }
+                                val active = ConfigRepository.effective()
+                                val currentMap = when (mode) {
+                                    0 -> active.portraitMap
+                                    1 -> active.landscapeMap
+                                    else -> active.crosshairMap
+                                }
+                                ACTION_KEYS.forEach { action ->
+                                    ActionMappingRow(
+                                        label = actionLabel(action),
+                                        enabled = config.customModeEnabled,
+                                        selected = currentMap[action] ?: GestureBehavior.NONE
+                                    ) { behavior ->
+                                        val updated = currentMap + (action to behavior)
+                                        config = when (mode) {
+                                            0 -> config.copy(portraitMap = updated)
+                                            1 -> config.copy(landscapeMap = updated)
+                                            else -> config.copy(crosshairMap = updated)
+                                        }
+                                        ConfigRepository.save(config)
+                                    }
+                                }
+                            } else {
+                                SettingSwitch(
+                                    "自定义灵敏度",
+                                    "可单独开启，继续使用默认手势映射。",
+                                    config.customSensitivityEnabled
+                                ) { enabled ->
+                                    config = config.copy(customSensitivityEnabled = enabled)
+                                    ConfigRepository.save(config)
+                                }
+                                if (config.customSensitivityEnabled) {
+                                    Text(
+                                        "动作容易误触时，调低对应灵敏度。张嘴所需幅度调高后，需要张得更大。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    SensitivityControls(
+                                        settings = config.sensitivity,
+                                        onChange = { config = config.copy(sensitivity = it) },
+                                        onChangeFinished = { ConfigRepository.save(config) }
+                                    )
+                                }
+                            }
+                            OutlinedButton(onClick = { confirmReset = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("恢复全部默认设置")
+                            }
+                        }
+                    }
                 }
             }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-            // ---------- 灵敏度 ----------
-            Text("灵敏度", fontWeight = FontWeight.Bold)
-
-            val s = config.sensitivity
-            fun saveSensitivity(new: org.npu.face_control.config.SensitivitySettings) {
-                config = config.copy(sensitivity = new)
-            }
-
-            SensitivitySliderRow(
-                title = "闭眼灵敏度",
-                value = s.earCloseSensitivity,
-                valueRange = 0.10f..0.90f,
-                steps = 15,
-                valueText = "%.2f".format(s.earCloseSensitivity),
-                onValueChange = { saveSensitivity(s.copy(earCloseSensitivity = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "长闭眼时长 (ms)",
-                value = s.longBlinkMs.toFloat(),
-                valueRange = 500f..4000f,
-                steps = 34,
-                valueText = "${s.longBlinkMs}",
-                onValueChange = { saveSensitivity(s.copy(longBlinkMs = it.roundToLong())) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "双眨眼间隔 (ms)",
-                value = s.doubleBlinkWindowMs.toFloat(),
-                valueRange = 300f..1500f,
-                steps = 23,
-                valueText = "${s.doubleBlinkWindowMs}",
-                onValueChange = { saveSensitivity(s.copy(doubleBlinkWindowMs = it.roundToLong())) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "摇头灵敏度",
-                value = s.shakeSensitivity,
-                valueRange = 0.10f..0.90f,
-                steps = 15,
-                valueText = "%.2f".format(s.shakeSensitivity),
-                onValueChange = { saveSensitivity(s.copy(shakeSensitivity = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "点头灵敏度",
-                value = s.nodSensitivity,
-                valueRange = 0.10f..0.90f,
-                steps = 15,
-                valueText = "%.2f".format(s.nodSensitivity),
-                onValueChange = { saveSensitivity(s.copy(nodSensitivity = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "张嘴阈值 MAR",
-                value = s.mouthOpenMar,
-                valueRange = 0.20f..0.90f,
-                steps = 13,
-                valueText = "%.2f".format(s.mouthOpenMar),
-                onValueChange = { saveSensitivity(s.copy(mouthOpenMar = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "准心移动速度",
-                value = s.crosshairSpeedPx,
-                valueRange = 4f..40f,
-                steps = 17,
-                valueText = "${s.crosshairSpeedPx.roundToInt()}",
-                onValueChange = { saveSensitivity(s.copy(crosshairSpeedPx = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "准心偏头灵敏度",
-                value = s.crosshairShakeSensitivity,
-                valueRange = 0.10f..0.90f,
-                steps = 15,
-                valueText = "%.2f".format(s.crosshairShakeSensitivity),
-                onValueChange = { saveSensitivity(s.copy(crosshairShakeSensitivity = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-            SensitivitySliderRow(
-                title = "准心点头灵敏度",
-                value = s.crosshairNodSensitivity,
-                valueRange = 0.10f..0.90f,
-                steps = 15,
-                valueText = "%.2f".format(s.crosshairNodSensitivity),
-                onValueChange = { saveSensitivity(s.copy(crosshairNodSensitivity = it)) },
-                onValueChangeFinished = { ConfigRepository.save(config) }
-            )
-
-            // ---------- 恢复默认 ----------
-            OutlinedButton(
-                onClick = {
+        }
+    }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("恢复默认设置？") },
+            text = { Text("手势映射和灵敏度将恢复到初始值。") },
+            confirmButton = {
+                TextButton(onClick = {
                     ConfigRepository.resetToDefault()
                     config = ConfigRepository.stored()
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("恢复默认设置")
+                    confirmReset = false
+                }) { Text("恢复默认") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(detail, style = MaterialTheme.typography.bodySmall)
             }
+            Switch(checked = checked, onCheckedChange = onChange)
         }
     }
 }
@@ -262,6 +220,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 @Composable
 private fun ActionMappingRow(
     label: String,
+    enabled: Boolean,
     selected: GestureBehavior,
     onSelected: (GestureBehavior) -> Unit
 ) {
@@ -271,18 +230,19 @@ private fun ActionMappingRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, modifier = Modifier.weight(1f))
-        BehaviorDropdown(selected = selected, onSelected = onSelected)
+        BehaviorDropdown(selected = selected, enabled = enabled, onSelected = onSelected)
     }
 }
 
 @Composable
 private fun BehaviorDropdown(
     selected: GestureBehavior,
+    enabled: Boolean,
     onSelected: (GestureBehavior) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { expanded = true }) {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled) {
             Text(selected.label)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -297,6 +257,100 @@ private fun BehaviorDropdown(
             }
         }
     }
+}
+
+@Composable
+private fun SensitivityControls(
+    settings: SensitivitySettings,
+    onChange: (SensitivitySettings) -> Unit,
+    onChangeFinished: () -> Unit
+) {
+    val s = settings
+    Text("眨眼", style = MaterialTheme.typography.titleMedium)
+    SensitivitySliderRow(
+        title = "闭眼灵敏度",
+        value = s.earCloseSensitivity,
+        valueRange = 0.10f..0.90f,
+        steps = 15,
+        valueText = "%.2f".format(s.earCloseSensitivity),
+        onValueChange = { onChange(s.copy(earCloseSensitivity = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+    SensitivitySliderRow(
+        title = "长闭眼时长",
+        value = s.longBlinkMs.toFloat(),
+        valueRange = 500f..4000f,
+        steps = 34,
+        valueText = "${s.longBlinkMs} ms",
+        onValueChange = { onChange(s.copy(longBlinkMs = it.roundToLong())) },
+        onValueChangeFinished = onChangeFinished
+    )
+    SensitivitySliderRow(
+        title = "双眨眼最大间隔",
+        value = s.doubleBlinkWindowMs.toFloat(),
+        valueRange = 300f..1500f,
+        steps = 23,
+        valueText = "${s.doubleBlinkWindowMs} ms",
+        onValueChange = { onChange(s.copy(doubleBlinkWindowMs = it.roundToLong())) },
+        onValueChangeFinished = onChangeFinished
+    )
+    Text("头动和张嘴", style = MaterialTheme.typography.titleMedium)
+    SensitivitySliderRow(
+        title = "左右转头灵敏度",
+        value = s.shakeSensitivity,
+        valueRange = 0.10f..0.90f,
+        steps = 15,
+        valueText = "%.2f".format(s.shakeSensitivity),
+        onValueChange = { onChange(s.copy(shakeSensitivity = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+    SensitivitySliderRow(
+        title = "抬头和低头灵敏度",
+        value = s.nodSensitivity,
+        valueRange = 0.10f..0.90f,
+        steps = 15,
+        valueText = "%.2f".format(s.nodSensitivity),
+        onValueChange = { onChange(s.copy(nodSensitivity = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+    SensitivitySliderRow(
+        title = "张嘴所需幅度",
+        value = s.mouthOpenMar,
+        valueRange = 0.20f..0.90f,
+        steps = 13,
+        valueText = "%.2f".format(s.mouthOpenMar),
+        onValueChange = { onChange(s.copy(mouthOpenMar = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+    Text("准心", style = MaterialTheme.typography.titleMedium)
+    SensitivitySliderRow(
+        title = "准心移动速度",
+        value = s.crosshairSpeedPx,
+        valueRange = 4f..40f,
+        steps = 17,
+        valueText = "${s.crosshairSpeedPx.roundToInt()}",
+        onValueChange = { onChange(s.copy(crosshairSpeedPx = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+    SensitivitySliderRow(
+        title = "准心水平灵敏度",
+        value = s.crosshairShakeSensitivity,
+        valueRange = 0.10f..0.90f,
+        steps = 15,
+        valueText = "%.2f".format(s.crosshairShakeSensitivity),
+        onValueChange = { onChange(s.copy(crosshairShakeSensitivity = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+    SensitivitySliderRow(
+        title = "准心垂直灵敏度",
+        value = s.crosshairNodSensitivity,
+        valueRange = 0.10f..0.90f,
+        steps = 15,
+        valueText = "%.2f".format(s.crosshairNodSensitivity),
+        onValueChange = { onChange(s.copy(crosshairNodSensitivity = it)) },
+        onValueChangeFinished = onChangeFinished
+    )
+
 }
 
 @Composable

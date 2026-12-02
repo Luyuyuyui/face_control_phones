@@ -40,6 +40,23 @@ class ConfigDefaultsTest {
     }
 
     @Test
+    fun `自定义灵敏度与手势映射独立生效`() {
+        val sensitivity = SensitivitySettings(longBlinkMs = 1100L)
+        val customPortrait = mapOf(FaceAction.DOUBLE_BLINK to GestureBehavior.CLICK)
+        val tuningOnly = AppConfig(
+            sensitivity = sensitivity,
+            portraitMap = customPortrait,
+            customSensitivityEnabled = true
+        )
+        assertEquals(sensitivity, tuningOnly.effective().sensitivity)
+        assertEquals(AppConfig.DEFAULT_PORTRAIT, tuningOnly.effective().portraitMap)
+
+        val mappingsOnly = tuningOnly.copy(customModeEnabled = true, customSensitivityEnabled = false)
+        assertEquals(SensitivitySettings.DEFAULT, mappingsOnly.effective().sensitivity)
+        assertEquals(customPortrait, mappingsOnly.effective().portraitMap)
+    }
+
+    @Test
     fun `灵敏度两端取值保持阈值不相交`() {
         val lo = SensitivitySettings(
             shakeSensitivity = 0.10f, nodSensitivity = 0.10f,

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">FaceControl</string>
+    <string name="accessibility_service_description">将面部动作转换为点击和滑动，并在其他应用上显示准心。</string>
 </resources>

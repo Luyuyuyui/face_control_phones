@@ -3,6 +3,7 @@ package org.npu.face_control
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -15,15 +16,17 @@ import android.hardware.display.DisplayManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
-import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.npu.face_control.config.ConfigRepository
 import org.npu.face_control.config.GestureBehavior
 import java.util.concurrent.ExecutorService
@@ -47,7 +50,13 @@ import java.util.concurrent.Executors
  */
 class FaceControlForegroundService : LifecycleService() {
 
+    enum class Status { STOPPED, STARTING, RUNNING, FAILED }
+
     companion object {
+        private val serviceStatus = MutableStateFlow(Status.STOPPED)
+        val status = serviceStatus.asStateFlow()
+        private const val ACTION_STOP = "org.npu.face_control.STOP"
+
         private const val TAG = "FaceControlService"
         private const val CHANNEL_ID = "face_control_channel"
         private const val NOTIFICATION_ID = 1
@@ -125,9 +134,10 @@ class FaceControlForegroundService : LifecycleService() {
     /** 命中检测线程：节点树遍历较重，放后台线程避免阻塞主线程导致光标卡顿 */
     private val hitTestExecutor = Executors.newSingleThreadExecutor()
 
-    /** 当前长按落点（张嘴时记录，闭嘴时复用同一落点） */
-    private var pressPointX = 0f
-    private var pressPointY = 0f
+    private var lastCursorFrameMs = 0L
+    private var previousRotation: Int? = null
+    private var stopping = false
+    private var cameraRequested = false
 
     /** 主线程 Handler：悬浮窗挂载/移除、Toast 必须在主线程执行 */
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -141,27 +151,34 @@ class FaceControlForegroundService : LifecycleService() {
         ConfigRepository.init(applicationContext)
         cameraExecutor = Executors.newSingleThreadExecutor()
         updateScreenSize()
-
-        // 1. 创建前台服务通知（系统必须，否则 Android 8+ 会崩溃）
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, createNotification())
-
-        // 2. 启动 CameraX + 人脸检测流水线
-        startCamera()
-
-        // 3. 注册显示旋转监听：横竖屏切换时同步 CameraX targetRotation，解耦手势与朝向
-        registerDisplayOrientationListener()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 如果相机被释放了，重新启动
-        if (cameraProvider == null) {
-            startCamera()
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_STOP || FaceAccessibilityService.instance == null) {
+            stopping = true
+            stopSelf()
+        } else if (!stopping && !cameraRequested) {
+            cameraRequested = true
+            createNotificationChannel()
+            try {
+                startForeground(NOTIFICATION_ID, createNotification())
+                serviceStatus.value = Status.STARTING
+                startCamera()
+                registerDisplayOrientationListener()
+            } catch (error: SecurityException) {
+                Log.e(TAG, "相机权限不可用", error)
+                handleCameraFailure()
+            }
         }
-        return super.onStartCommand(intent, flags, startId)
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        stopping = true
+        FaceAccessibilityService.instance?.stopPendingActions()
+        mainHandler.removeCallbacksAndMessages(null)
+        if (serviceStatus.value != Status.FAILED) serviceStatus.value = Status.STOPPED
         super.onDestroy()
         try {
             (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
@@ -182,7 +199,7 @@ class FaceControlForegroundService : LifecycleService() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        updateScreenSize()
+        applyDisplayOrientation()
     }
 
     // ================================================================
@@ -220,10 +237,23 @@ class FaceControlForegroundService : LifecycleService() {
      * 这样无论横屏竖屏，低头/摇头/光标移动的方向语义都一致，实现与朝向解耦。
      */
     private fun applyDisplayOrientation() {
+        val oldWidth = screenWidth
+        val oldHeight = screenHeight
         updateScreenSize()
         val rot = currentDisplayRotation()
-        isDevicePortrait = (rot == Surface.ROTATION_0 || rot == Surface.ROTATION_180)
+        isDevicePortrait = screenHeight >= screenWidth
         imageAnalysis?.targetRotation = rot
+        if (previousRotation != null &&
+            (previousRotation != rot || oldWidth != screenWidth || oldHeight != screenHeight)
+        ) {
+            FaceAccessibilityService.instance?.stopPendingActions()
+            crosshairMode = false
+            removeCrosshairOverlay()
+            selectedX = -1f
+            selectedY = -1f
+            lastCursorFrameMs = 0L
+        }
+        previousRotation = rot
         Log.i(TAG, "显示朝向更新: rotation=$rot 竖屏=$isDevicePortrait")
     }
 
@@ -254,9 +284,20 @@ class FaceControlForegroundService : LifecycleService() {
 
     /** 构建通知内容 */
     private fun createNotification(): Notification {
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, FaceControlForegroundService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FaceControl is active")
-            .setContentText("Monitoring face gestures...")
+            .setContentTitle("FaceControl 面控中")
+            .setContentText("前置相机正在识别面部动作")
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(0, "停止面控", stop)
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
     }
@@ -285,6 +326,7 @@ class FaceControlForegroundService : LifecycleService() {
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
+            if (stopping) return@addListener
             try {
                 cameraProvider = cameraProviderFuture.get()
 
@@ -301,11 +343,21 @@ class FaceControlForegroundService : LifecycleService() {
                 val analyzer = FaceAnalyzer(
                     context = this,
                     onActionDetected = { action ->
-                        handleFaceAction(action)
+                        mainHandler.post { if (!stopping) handleFaceAction(action) }
                     },
                     onHeadDirection = { dx, dy ->
-                        handleHeadDirection(dx, dy)
+                        val frameMs = SystemClock.uptimeMillis()
+                        if (crosshairMode) mainHandler.post {
+                            if (!stopping) handleHeadDirection(dx, dy, frameMs)
+                        }
                     },
+                    onFaceLost = {
+                        mainHandler.post {
+                            FaceAccessibilityService.instance?.stopPendingActions()
+                            lastCursorFrameMs = 0L
+                        }
+                    },
+                    isActionMapped = { behaviorFor(it) != GestureBehavior.NONE },
                     onInitFailed = { error ->
                         Log.e(TAG, "人脸识别模型初始化失败", error)
                         handleCameraFailure()
@@ -314,28 +366,22 @@ class FaceControlForegroundService : LifecycleService() {
                 faceAnalyzer = analyzer
                 analysis.setAnalyzer(cameraExecutor, analyzer)
 
-                // ----- 选择摄像头：优先前置，不可用时用后置 -----
-                val cameraSelector = try {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } catch (e: Exception) {
-                    Log.w(TAG, "无前置摄像头，尝试后置", e)
-                    CameraSelector.DEFAULT_BACK_CAMERA
+                if (stopping) return@addListener
+                val camera = cameraProvider?.bindToLifecycle(
+                    this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis
+                )
+                camera?.cameraInfo?.cameraState?.observe(this) { state ->
+                    when {
+                        stopping -> Unit
+                        state.error != null -> handleCameraFailure()
+                        state.type == CameraState.Type.OPEN ->
+                            serviceStatus.value = Status.RUNNING
+                        else -> {
+                            FaceAccessibilityService.instance?.stopPendingActions()
+                            serviceStatus.value = Status.STARTING
+                        }
+                    }
                 }
-
-                // 先解绑所有用例
-                cameraProvider?.unbindAll()
-
-                try {
-                    // 绑定到当前 Service 的 Lifecycle
-                    cameraProvider?.bindToLifecycle(this, cameraSelector, analysis)
-                    Log.d(TAG, "摄像头启动成功")
-                } catch (e: IllegalArgumentException) {
-                    // 前置失败，回退到后置
-                    Log.w(TAG, "前置启动失败，回退后置摄像头")
-                    cameraProvider?.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
-                    Log.d(TAG, "摄像头启动成功(后置)")
-                }
-
             } catch (e: Exception) {
                 Log.e(TAG, "摄像头启动失败", e)
                 handleCameraFailure()
@@ -347,6 +393,9 @@ class FaceControlForegroundService : LifecycleService() {
      * 摄像头打开失败时的处理：通知用户 + 停止服务
      */
     private fun handleCameraFailure() {
+        if (stopping) return
+        stopping = true
+        serviceStatus.value = Status.FAILED
         Toast.makeText(
             this,
             "无法启动摄像头，FaceControl 服务已停止",
@@ -400,16 +449,8 @@ class FaceControlForegroundService : LifecycleService() {
             return
         }
 
-        // 依据「准心 / 竖屏 / 横屏」三张配置表查表取行为（配置由设置页热更新）
-        val cfg = ConfigRepository.effective()
-        val inCrosshair = crosshairMode
-        val table = when {
-            inCrosshair -> cfg.crosshairMap
-            isDevicePortrait -> cfg.portraitMap
-            else -> cfg.landscapeMap
-        }
-        val behavior = table[action] ?: GestureBehavior.NONE
-        Log.d(TAG, "动作 $action → $behavior (准心=$inCrosshair 竖屏=$isDevicePortrait)")
+        val behavior = behaviorFor(action)
+        if (action == FaceAnalyzer.FaceAction.MOUTH_CLOSE) service.stopContinuousPress()
 
         // 切换准心模式：需在 updateScreenSize 之前处理（与旧逻辑一致）
         if (behavior == GestureBehavior.TOGGLE_CROSSHAIR) {
@@ -418,45 +459,38 @@ class FaceControlForegroundService : LifecycleService() {
         }
         if (behavior == GestureBehavior.NONE) return
 
-        // 刷新屏幕尺寸，保证 px()/py() 换算准确
-        updateScreenSize()
+        if (behavior != GestureBehavior.PRESS_START) service.stopPendingActions()
         dispatchBehavior(behavior, service)
+    }
+
+    private fun behaviorFor(action: FaceAnalyzer.FaceAction): GestureBehavior {
+        val config = ConfigRepository.effective()
+        val map = when {
+            crosshairMode -> config.crosshairMap
+            isDevicePortrait -> config.portraitMap
+            else -> config.landscapeMap
+        }
+        return map[action] ?: GestureBehavior.NONE
     }
 
     // ================================================================
     // 准心模式
     // ================================================================
 
-    /**
-     * 切换准心模式：由「闭眼超过 2 秒」(LONG_BLINK) 触发，进入/退出为同一姿势。
-     * 准心模式内：双眨眼(DOUBLE_BLINK)=单击。
-     * 注意：进入后不再关闭 nonBlinkActionsEnabled / longBlinkEnabled，
-     * 否则准心模式内的双眨眼(单击)/长闭眼(退出)无法被识别。
-     */
     private fun toggleCrosshairMode() {
-        crosshairMode = !crosshairMode
+        FaceAccessibilityService.instance?.stopPendingActions()
+        lastCursorFrameMs = 0L
         if (crosshairMode) {
-            // 光标起始位置：上次选定的位置，否则屏幕中心
-            cursorX = if (selectedX > 0) selectedX else screenWidth / 2f
-            cursorY = if (selectedY > 0) selectedY else screenHeight / 2f
-            mainHandler.post {
-                showCrosshairOverlay()
-                crosshairView?.updateTarget(cursorX, cursorY)
-                Toast.makeText(
-                    this,
-                    "准心模式：偏头移动光标 · 双眨眼=单击 · 闭眼2秒=退出",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        } else {
-            mainHandler.post {
-                removeCrosshairOverlay()
-                if (selectedX > 0 && selectedY > 0) {
-                    Toast.makeText(this, "已退出准心模式", Toast.LENGTH_SHORT).show()
-                }
-            }
+            crosshairMode = false
+            removeCrosshairOverlay()
+            return
         }
-        Log.i(TAG, "准心模式: $crosshairMode")
+
+        cursorX = clickX()
+        cursorY = clickY()
+        showCrosshairOverlay()
+        crosshairMode = crosshairView != null
+        crosshairView?.updateTarget(cursorX, cursorY)
     }
 
     /**
@@ -464,15 +498,16 @@ class FaceControlForegroundService : LifecycleService() {
      * dx/dy 已由 FaceAnalyzer 在“显示坐标系”下给出（CameraX targetRotation 同步保证了这一点），
      * 因此横竖屏无需额外旋转，光标方向与设备朝向自动一致。
      */
-    private fun handleHeadDirection(dx: Float, dy: Float) {
+    private fun handleHeadDirection(dx: Float, dy: Float, frameMs: Long) {
         if (!crosshairMode) return
         if (!dx.isFinite() || !dy.isFinite()) return
         // 步长读配置（设置页可调），增量移动并夹在屏幕边距内，光标不越界
-        val step = ConfigRepository.tuning.crosshairStepPx
-        cursorX = (cursorX + dx * step)
-            .coerceIn(CROSSHAIR_MARGIN, screenWidth - CROSSHAIR_MARGIN)
-        cursorY = (cursorY + dy * step)
-            .coerceIn(CROSSHAIR_MARGIN, screenHeight - CROSSHAIR_MARGIN)
+        val elapsed = if (lastCursorFrameMs == 0L) 33L else frameMs - lastCursorFrameMs
+        lastCursorFrameMs = frameMs
+        val step = cursorDistance(ConfigRepository.tuning.crosshairStepPx, elapsed)
+        val margin = CROSSHAIR_MARGIN.coerceAtMost(minOf(screenWidth, screenHeight) / 2f)
+        cursorX = (cursorX + dx * step).coerceIn(margin, screenWidth - margin)
+        cursorY = (cursorY + dy * step).coerceIn(margin, screenHeight - margin)
         crosshairView?.updateTarget(cursorX, cursorY)
         selectedX = cursorX
         selectedY = cursorY
@@ -494,13 +529,14 @@ class FaceControlForegroundService : LifecycleService() {
         val service = FaceAccessibilityService.instance ?: return
         val x = clickX()
         val y = clickY()
+        val overlay = crosshairView ?: return
         hitTestInProgress = true
         hitTestExecutor.execute {
             try {
                 val result = service.hitTest(x, y)
                 mainHandler.post {
-                    if (crosshairMode) {
-                        crosshairView?.updateHitTest(result.clickTarget, result.longClickTarget)
+                    if (crosshairView === overlay) {
+                        overlay.updateHitTest(result.clickTarget, result.longClickTarget)
                     }
                 }
             } finally {
@@ -511,10 +547,12 @@ class FaceControlForegroundService : LifecycleService() {
 
     private fun showCrosshairOverlay() {
         if (crosshairView != null) return
+        val accessibility = FaceAccessibilityService.instance ?: return
         try {
-            crosshairView = CrosshairOverlayView.createAndAttach(this, screenWidth, screenHeight)
+            crosshairView = CrosshairOverlayView.createAndAttach(accessibility, screenWidth, screenHeight)
         } catch (e: Exception) {
             Log.e(TAG, "显示准心悬浮窗失败", e)
+            Toast.makeText(this, "准心无法显示，请检查 FaceControl 无障碍服务", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -559,17 +597,16 @@ class FaceControlForegroundService : LifecycleService() {
                 px(X_LEFT), py(Y_CENTER), px(X_RIGHT), py(Y_CENTER)
             )
             GestureBehavior.CLICK -> service.performSmartClick(x, y)
-            GestureBehavior.DOUBLE_CLICK -> service.performSmartDoubleClick(x, y)
-            GestureBehavior.LONG_CLICK -> service.performSmartLongClick(x, y)
+            GestureBehavior.DOUBLE_CLICK -> service.performDoubleClick(x, y)
+            GestureBehavior.LONG_CLICK -> {
+                if (!service.performSmartLongClick(x, y)) service.performTouchLongClick(x, y)
+            }
             GestureBehavior.PRESS_START -> {
                 if (!service.performSmartLongClick(x, y)) {
-                    val (tx, ty) = service.resolveTargetPoint(x, y)
-                    pressPointX = tx
-                    pressPointY = ty
-                    service.startContinuousPress(tx, ty)
+                    service.startContinuousPress(x, y)
                 }
             }
-            GestureBehavior.PRESS_END -> service.stopContinuousPress(pressPointX, pressPointY)
+            GestureBehavior.PRESS_END -> service.stopContinuousPress()
             GestureBehavior.TOGGLE_CROSSHAIR -> toggleCrosshairMode()
         }
     }
