@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import org.json.JSONObject
 import org.npu.face_control.FaceAnalyzer.FaceAction
+import kotlin.math.roundToInt
 
 /**
  * 进程级配置仓库：Activity 与两个 Service 同进程共享。
@@ -35,11 +36,25 @@ object ConfigRepository {
         synchronized(this) {
             if (prefs != null) return
             val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val loaded = runCatching { parse(p.getString(KEY_JSON, null)) }
+            val persisted = p.getString(KEY_JSON, null)
+            val loaded = runCatching {
+                if (persisted != null) parse(persisted)
+                else {
+                    val teamValues = context.getSharedPreferences("face_control_config", Context.MODE_PRIVATE).all
+                    if (teamValues.isEmpty()) AppConfig.DEFAULT
+                    else AppConfig.DEFAULT.copy(
+                        sensitivity = decodeSensitivity(JSONObject(teamValues)),
+                        customSensitivityEnabled = true
+                    )
+                }
+            }
                 .getOrElse {
                     Log.e(TAG, "配置解析失败，使用默认值", it)
                     AppConfig.DEFAULT
                 }
+            if (persisted == null && loaded.customSensitivityEnabled) {
+                p.edit().putString(KEY_JSON, encode(loaded).toString()).apply()
+            }
             storedConfig = loaded
             prefs = p
             recompute()
@@ -62,13 +77,13 @@ object ConfigRepository {
     fun resetToDefault() {
         storedConfig = AppConfig.DEFAULT
         recompute()
-        prefs?.edit()?.remove(KEY_JSON)?.apply()
+        prefs?.edit()?.putString(KEY_JSON, encode(storedConfig).toString())?.apply()
     }
 
     private fun recompute() {
         val c = storedConfig
         effectiveConfig = c.effective()
-        tuning = effectiveConfig.sensitivity.toTuning()
+        tuning = effectiveConfig.sensitivity
     }
 
     // ------------------------- JSON 编解码（org.json 随平台提供） -------------------------
@@ -77,16 +92,25 @@ object ConfigRepository {
         put("customModeEnabled", c.customModeEnabled)
         put("customSensitivityEnabled", c.customSensitivityEnabled)
         put("compoundGesturesEnabled", c.compoundGesturesEnabled)
+        put("horizontalCompound", c.horizontalCompound.name)
+        put("verticalCompound", c.verticalCompound.name)
+        val t = c.sensitivity
         put("sensitivity", JSONObject().apply {
-            put("earCloseSensitivity", c.sensitivity.earCloseSensitivity.toDouble())
-            put("longBlinkMs", c.sensitivity.longBlinkMs)
-            put("doubleBlinkWindowMs", c.sensitivity.doubleBlinkWindowMs)
-            put("shakeSensitivity", c.sensitivity.shakeSensitivity.toDouble())
-            put("nodSensitivity", c.sensitivity.nodSensitivity.toDouble())
-            put("mouthOpenMar", c.sensitivity.mouthOpenMar.toDouble())
-            put("crosshairSpeedPx", c.sensitivity.crosshairSpeedPx.toDouble())
-            put("crosshairShakeSensitivity", c.sensitivity.crosshairShakeSensitivity.toDouble())
-            put("crosshairNodSensitivity", c.sensitivity.crosshairNodSensitivity.toDouble())
+            put("blinkEarThreshold", t.blinkEarThreshold.toDouble())
+            put("shakeLeftRatio", t.shakeLeftRatio.toDouble())
+            put("shakeRightRatio", t.shakeRightRatio.toDouble())
+            put("nodRatio", t.nodRatio.toDouble())
+            put("lookUpRatio", t.lookUpRatio.toDouble())
+            put("mouthOpenMar", t.mouthOpenMar.toDouble())
+            put("crosshairStepPx", t.crosshairStepPx.toDouble())
+            put("crosshairShakeLeftRatio", t.crosshairShakeLeftRatio.toDouble())
+            put("crosshairShakeRightRatio", t.crosshairShakeRightRatio.toDouble())
+            put("crosshairNodRatio", t.crosshairNodRatio.toDouble())
+            put("crosshairLookUpRatio", t.crosshairLookUpRatio.toDouble())
+            put("longBlinkMinMs", t.longBlinkMinMs)
+            put("doubleBlinkMinIntervalMs", t.doubleBlinkMinIntervalMs)
+            put("doubleBlinkMaxIntervalMs", t.doubleBlinkMaxIntervalMs)
+            put("sequenceConfirmMs", t.sequenceConfirmMs)
         })
         put("portrait", encodeMap(c.portraitMap))
         put("landscape", encodeMap(c.landscapeMap))
@@ -100,29 +124,89 @@ object ConfigRepository {
         if (raw.isNullOrBlank()) return AppConfig.DEFAULT
         val root = JSONObject(raw)
         val d = AppConfig.DEFAULT
-        val sd = SensitivitySettings.DEFAULT
-        val s = root.optJSONObject("sensitivity")
         return AppConfig(
             customModeEnabled = root.optBoolean("customModeEnabled", false),
             customSensitivityEnabled = root.optBoolean(
                 "customSensitivityEnabled", root.optBoolean("customModeEnabled", false)
             ),
-            compoundGesturesEnabled = root.optBoolean("compoundGesturesEnabled", false),
-            sensitivity = SensitivitySettings(
-                earCloseSensitivity = s?.optDouble("earCloseSensitivity", sd.earCloseSensitivity.toDouble())?.toFloat() ?: sd.earCloseSensitivity,
-                longBlinkMs = s?.optLong("longBlinkMs", sd.longBlinkMs) ?: sd.longBlinkMs,
-                doubleBlinkWindowMs = s?.optLong("doubleBlinkWindowMs", sd.doubleBlinkWindowMs) ?: sd.doubleBlinkWindowMs,
-                shakeSensitivity = s?.optDouble("shakeSensitivity", sd.shakeSensitivity.toDouble())?.toFloat() ?: sd.shakeSensitivity,
-                nodSensitivity = s?.optDouble("nodSensitivity", sd.nodSensitivity.toDouble())?.toFloat() ?: sd.nodSensitivity,
-                mouthOpenMar = s?.optDouble("mouthOpenMar", sd.mouthOpenMar.toDouble())?.toFloat() ?: sd.mouthOpenMar,
-                crosshairSpeedPx = s?.optDouble("crosshairSpeedPx", sd.crosshairSpeedPx.toDouble())?.toFloat() ?: sd.crosshairSpeedPx,
-                crosshairShakeSensitivity = s?.optDouble("crosshairShakeSensitivity", sd.crosshairShakeSensitivity.toDouble())?.toFloat() ?: sd.crosshairShakeSensitivity,
-                crosshairNodSensitivity = s?.optDouble("crosshairNodSensitivity", sd.crosshairNodSensitivity.toDouble())?.toFloat() ?: sd.crosshairNodSensitivity
-            ),
+            compoundGesturesEnabled = root.optBoolean("compoundGesturesEnabled", d.compoundGesturesEnabled),
+            horizontalCompound = decodeCompound(root, "horizontalCompound", d.horizontalCompound),
+            verticalCompound = decodeCompound(root, "verticalCompound", d.verticalCompound),
+            sensitivity = decodeSensitivity(root.optJSONObject("sensitivity")),
             portraitMap = decodeMap(root.optJSONObject("portrait"), d.portraitMap),
             landscapeMap = decodeMap(root.optJSONObject("landscape"), d.landscapeMap),
             crosshairMap = decodeMap(root.optJSONObject("crosshair"), d.crosshairMap)
         )
+    }
+
+    private fun decodeCompound(json: JSONObject, key: String, fallback: GestureBehavior): GestureBehavior =
+        GestureBehavior.COMPOUND_OPTIONS.firstOrNull { it.name == json.optString(key) } ?: fallback
+
+    private fun decodeSensitivity(json: JSONObject?): RuntimeTuning {
+        val d = RuntimeTuning.DEFAULT
+        if (json == null) return d
+
+        fun read(key: String, fallback: Float): Float =
+            json.optDouble(key, fallback.toDouble()).toFloat().takeIf { it.isFinite() } ?: fallback
+        fun oldThreshold(key: String, fallback: Float, convert: (Float) -> Float): Float {
+            if (!json.has(key)) return fallback
+            return (convert(read(key, .50f)) * 100f).roundToInt() / 100f
+        }
+        return RuntimeTuning(
+            blinkEarThreshold = read("blinkEarThreshold", RuntimeTuning.REFERENCE_EAR *
+                oldThreshold("earCloseSensitivity", d.blinkEarThreshold / RuntimeTuning.REFERENCE_EAR) {
+                    .30f + .40f * it
+                }),
+            longBlinkMinMs = json.optLong("longBlinkMinMs", json.optLong("longBlinkMs", d.longBlinkMinMs)),
+            doubleBlinkMinIntervalMs = json.optLong(
+                "doubleBlinkMinIntervalMs", json.optLong("doubleBlinkMinInterval", d.doubleBlinkMinIntervalMs)
+            ),
+            doubleBlinkMaxIntervalMs = json.optLong(
+                "doubleBlinkMaxIntervalMs", json.optLong(
+                    "doubleBlinkMaxInterval", json.optLong("doubleBlinkWindowMs", d.doubleBlinkMaxIntervalMs)
+                )
+            ),
+            shakeLeftRatio = read("shakeLeftRatio", oldThreshold("shakeSensitivity", d.shakeLeftRatio) {
+                .5f + .25f * (1.5f - it)
+            }),
+            shakeRightRatio = read("shakeRightRatio", oldThreshold("shakeSensitivity", d.shakeRightRatio) {
+                .5f - .25f * (1.5f - it)
+            }),
+            nodRatio = read("nodRatio", oldThreshold("nodSensitivity", d.nodRatio) { .70f - .20f * it }),
+            lookUpRatio = read("lookUpRatio", oldThreshold("nodSensitivity", d.lookUpRatio) { .25f + .20f * it }),
+            mouthOpenMar = read("mouthOpenMar", d.mouthOpenMar),
+            crosshairStepPx = read("crosshairStepPx", read("crosshairSpeedPx", d.crosshairStepPx)),
+            crosshairShakeLeftRatio = read(
+                "crosshairShakeLeftRatio", oldThreshold("crosshairShakeSensitivity", d.crosshairShakeLeftRatio) {
+                    .5f + .10f * (1.5f - it)
+                }
+            ),
+            crosshairShakeRightRatio = read(
+                "crosshairShakeRightRatio", oldThreshold("crosshairShakeSensitivity", d.crosshairShakeRightRatio) {
+                    .5f - .10f * (1.5f - it)
+                }
+            ),
+            crosshairNodRatio = read("crosshairNodRatio", oldThreshold("crosshairNodSensitivity", d.crosshairNodRatio) {
+                .5f + .05f * (1.5f - it)
+            }),
+            crosshairLookUpRatio = read(
+                "crosshairLookUpRatio", oldThreshold("crosshairNodSensitivity", d.crosshairLookUpRatio) {
+                    .5f - .05f * (1.5f - it)
+                }
+            ),
+            sequenceConfirmMs = json.optLong("sequenceConfirmMs", json.optLong("shakeConfirmDelayMs", d.sequenceConfirmMs))
+        ).let { t ->
+            t.copy(
+                shakeLeftRatio = t.shakeLeftRatio.coerceIn(0.51f, 1f),
+                shakeRightRatio = t.shakeRightRatio.coerceIn(0f, 0.49f),
+                nodRatio = t.nodRatio.coerceIn(0.51f, 1f),
+                lookUpRatio = t.lookUpRatio.coerceIn(0f, 0.49f),
+                crosshairShakeLeftRatio = t.crosshairShakeLeftRatio.coerceIn(0.51f, 1f),
+                crosshairShakeRightRatio = t.crosshairShakeRightRatio.coerceIn(0f, 0.49f),
+                crosshairNodRatio = t.crosshairNodRatio.coerceIn(0.51f, 1f),
+                crosshairLookUpRatio = t.crosshairLookUpRatio.coerceIn(0f, 0.49f)
+            )
+        }
     }
 
     private fun decodeMap(o: JSONObject?, fallback: Map<FaceAction, GestureBehavior>): Map<FaceAction, GestureBehavior> {

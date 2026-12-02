@@ -56,6 +56,10 @@ class FaceControlForegroundService : LifecycleService() {
     companion object {
         private val serviceStatus = MutableStateFlow(Status.STOPPED)
         val status = serviceStatus.asStateFlow()
+        private val pointerStatus = MutableStateFlow(false)
+        val pointerVisible = pointerStatus.asStateFlow()
+        const val ACTION_TOGGLE_POINTER = "org.npu.face_control.TOGGLE_POINTER"
+        const val ACTION_RESUME_CONTROL = "org.npu.face_control.RESUME_CONTROL"
         private const val ACTION_STOP = "org.npu.face_control.STOP"
 
         private const val TAG = "FaceControlService"
@@ -72,6 +76,8 @@ class FaceControlForegroundService : LifecycleService() {
         private const val Y_BOTTOM = 0.75f
         private const val X_LEFT = 0.1f
         private const val X_RIGHT = 0.9f
+        private const val VIDEO_X_LEFT = 0.35f
+        private const val VIDEO_X_RIGHT = 0.65f
 
         // 准心光标屏幕边距（像素，避免光标贴边）；步长改为读配置
         private const val CROSSHAIR_MARGIN = 30f
@@ -130,7 +136,7 @@ class FaceControlForegroundService : LifecycleService() {
     @Volatile private var crosshairMode = false
 
     /** 准心悬浮窗实例（主线程创建/移除，相机线程读取，用 @Volatile 保证可见性） */
-    @Volatile private var crosshairView: CrosshairOverlayView? = null
+    @Volatile private var crosshairView: CursorOverlayView? = null
 
     /** 用户选定的位置（像素），-1 表示未设置 */
     @Volatile private var selectedX = -1f
@@ -173,6 +179,12 @@ class FaceControlForegroundService : LifecycleService() {
         if (intent?.action == ACTION_STOP || FaceAccessibilityService.instance == null) {
             stopping = true
             stopSelf()
+        } else if (intent?.action == ACTION_TOGGLE_POINTER || intent?.action == ACTION_RESUME_CONTROL) {
+            if (!stopping && serviceStatus.value == Status.RUNNING && intent.action == ACTION_TOGGLE_POINTER) {
+                toggleCrosshairMode()
+            } else if (!stopping && serviceStatus.value == Status.PAUSED && intent.action == ACTION_RESUME_CONTROL) {
+                toggleControlPause()
+            } else if (!cameraRequested) stopSelf()
         } else if (!stopping && !cameraRequested) {
             cameraRequested = true
             createNotificationChannel()
@@ -388,11 +400,8 @@ class FaceControlForegroundService : LifecycleService() {
                         }
                     },
                     isActionMapped = { action ->
-                        when (action) {
-                            FaceAnalyzer.FaceAction.NOD_TWICE -> true
-                            FaceAnalyzer.FaceAction.SHAKE_TWICE -> !paused
-                            else -> !paused && behaviorFor(action) != GestureBehavior.NONE
-                        }
+                        val behavior = behaviorFor(action)
+                        behavior != GestureBehavior.NONE && (!paused || behavior == GestureBehavior.TOGGLE_PAUSE)
                     },
                     useHeadSequences = {
                         paused || (!crosshairMode && ConfigRepository.effective().compoundGesturesEnabled)
@@ -416,7 +425,7 @@ class FaceControlForegroundService : LifecycleService() {
                         state.type == CameraState.Type.OPEN ->
                             serviceStatus.value = if (paused) Status.PAUSED else Status.RUNNING
                         else -> {
-                            FaceAccessibilityService.instance?.stopPendingActions()
+                            resetPointing()
                             serviceStatus.value = Status.STARTING
                         }
                     }
@@ -489,21 +498,8 @@ class FaceControlForegroundService : LifecycleService() {
             return
         }
 
-        if (action == FaceAnalyzer.FaceAction.NOD_TWICE) {
-            paused = !paused
-            resetPointing()
-            serviceStatus.value = if (paused) Status.PAUSED else Status.RUNNING
-            Toast.makeText(this, if (paused) "面控已暂停" else "面控已继续", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (paused) return
-        if (action == FaceAnalyzer.FaceAction.SHAKE_TWICE) {
-            service.stopPendingActions()
-            service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-            return
-        }
-
         val behavior = behaviorFor(action)
+        if (paused && behavior != GestureBehavior.TOGGLE_PAUSE) return
         if (action == FaceAnalyzer.FaceAction.MOUTH_CLOSE) service.stopContinuousPress()
 
         // 切换准心模式：需在 updateScreenSize 之前处理（与旧逻辑一致）
@@ -519,6 +515,10 @@ class FaceControlForegroundService : LifecycleService() {
 
     private fun behaviorFor(action: FaceAnalyzer.FaceAction): GestureBehavior {
         val config = ConfigRepository.effective()
+        if (action == FaceAnalyzer.FaceAction.SHAKE_TWICE || action == FaceAnalyzer.FaceAction.NOD_TWICE) {
+            if ((!config.compoundGesturesEnabled && !paused) || crosshairMode) return GestureBehavior.NONE
+            return if (action == FaceAnalyzer.FaceAction.SHAKE_TWICE) config.horizontalCompound else config.verticalCompound
+        }
         val map = when {
             crosshairMode -> config.crosshairMap
             isDevicePortrait -> config.portraitMap
@@ -530,6 +530,13 @@ class FaceControlForegroundService : LifecycleService() {
     // ================================================================
     // 准心模式
     // ================================================================
+
+    private fun toggleControlPause() {
+        paused = !paused
+        resetPointing()
+        serviceStatus.value = if (paused) Status.PAUSED else Status.RUNNING
+        Toast.makeText(this, if (paused) "面控已暂停" else "面控已继续", Toast.LENGTH_SHORT).show()
+    }
 
     private fun toggleCrosshairMode() {
         FaceAccessibilityService.instance?.stopPendingActions()
@@ -544,7 +551,12 @@ class FaceControlForegroundService : LifecycleService() {
         cursorY = clickY()
         showCrosshairOverlay()
         crosshairMode = crosshairView != null
-        crosshairView?.updateTarget(cursorX, cursorY)
+        pointerStatus.value = crosshairMode
+        if (crosshairMode) {
+            faceAnalyzer?.calibratePointerAtNextOpenFrame()
+            crosshairView?.updateTarget(cursorX, cursorY)
+            performHitTestOverlay()
+        }
     }
 
     /**
@@ -580,8 +592,8 @@ class FaceControlForegroundService : LifecycleService() {
     private fun performHitTestOverlay() {
         if (!crosshairMode || hitTestInProgress) return
         val service = FaceAccessibilityService.instance ?: return
-        val x = clickX()
-        val y = clickY()
+        val x = cursorX
+        val y = cursorY
         val overlay = crosshairView ?: return
         hitTestInProgress = true
         hitTestExecutor.execute {
@@ -602,17 +614,22 @@ class FaceControlForegroundService : LifecycleService() {
         if (crosshairView != null) return
         val accessibility = FaceAccessibilityService.instance ?: return
         try {
-            crosshairView = CrosshairOverlayView.createAndAttach(accessibility, screenWidth, screenHeight)
+            crosshairView = CursorOverlayView.createAndAttach(accessibility)
         } catch (e: Exception) {
-            Log.e(TAG, "显示准心悬浮窗失败", e)
-            Toast.makeText(this, "准心无法显示，请检查 FaceControl 无障碍服务", Toast.LENGTH_SHORT).show()
+            Log.e(TAG, "显示光标失败", e)
+            Toast.makeText(this, "光标无法显示，请检查 FaceControl 无障碍服务", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun removeCrosshairOverlay() {
+        pointerStatus.value = false
         val view = crosshairView ?: return
         crosshairView = null
-        view.removeFromWindow()
+        try {
+            view.removeFromWindow()
+        } catch (error: IllegalArgumentException) {
+            Log.d(TAG, "无障碍服务已移除光标窗口", error)
+        }
     }
 
     /** 当前点击/长按位置：用户选定过则用选定位置，否则用屏幕中心 */
@@ -649,6 +666,12 @@ class FaceControlForegroundService : LifecycleService() {
             GestureBehavior.SWIPE_RIGHT -> service.performSwipeAction(
                 px(X_LEFT), py(Y_CENTER), px(X_RIGHT), py(Y_CENTER)
             )
+            GestureBehavior.VIDEO_SWIPE_LEFT -> service.performSwipeAction(
+                px(VIDEO_X_RIGHT), py(Y_CENTER), px(VIDEO_X_LEFT), py(Y_CENTER)
+            )
+            GestureBehavior.VIDEO_SWIPE_RIGHT -> service.performSwipeAction(
+                px(VIDEO_X_LEFT), py(Y_CENTER), px(VIDEO_X_RIGHT), py(Y_CENTER)
+            )
             GestureBehavior.CLICK -> service.performSmartClick(x, y)
             GestureBehavior.DOUBLE_CLICK -> service.performDoubleClick(x, y)
             GestureBehavior.DOUBLE_CLICK_CENTER -> service.performDoubleClick(px(X_CENTER), py(Y_CENTER))
@@ -662,6 +685,10 @@ class FaceControlForegroundService : LifecycleService() {
             }
             GestureBehavior.PRESS_END -> service.stopContinuousPress()
             GestureBehavior.TOGGLE_CROSSHAIR -> toggleCrosshairMode()
+            GestureBehavior.TOGGLE_PAUSE -> toggleControlPause()
+            GestureBehavior.BACK -> service.performGlobalAction(
+                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+            )
         }
     }
 }

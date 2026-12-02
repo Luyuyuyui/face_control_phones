@@ -50,3 +50,13 @@ object FaceMath {
 /** Preserve the configured distance at 30 FPS while smoothing out frame-rate changes. */
 internal fun cursorDistance(stepAt30Fps: Float, elapsedMs: Long): Float =
     stepAt30Fps * (elapsedMs.coerceIn(0L, 100L) * 0.03f)
+
+/** Use the configured motion thresholds around the user's neutral head position. */
+internal fun pointerDirection(ratio: Float, neutral: Float, lower: Float, upper: Float): Float {
+    val centeredRatio = ratio - neutral + .5f
+    return when {
+        centeredRatio < lower -> -1f
+        centeredRatio > upper -> 1f
+        else -> 0f
+    }
+}

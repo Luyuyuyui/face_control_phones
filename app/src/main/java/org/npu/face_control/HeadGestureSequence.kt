@@ -8,8 +8,8 @@ internal class HeadGestureSequence {
     private var segments = 0
     private var lastSegmentAt = 0L
 
-    fun update(direction: Int, now: Long, onSingle: (Int) -> Unit, onSequence: () -> Unit) {
-        if (segments > 0 && now - lastSegmentAt >= SEGMENT_WINDOW_MS) {
+    fun update(direction: Int, now: Long, confirmMs: Long, onSingle: (Int) -> Unit, onSequence: () -> Unit) {
+        if (segments > 0 && now - lastSegmentAt >= confirmMs) {
             val single = firstDirection
             segments = 0
             onSingle(single)
@@ -36,9 +36,6 @@ internal class HeadGestureSequence {
         segments = 0
     }
 
-    private companion object {
-        const val SEGMENT_WINDOW_MS = 650L
-    }
 }
 
 /** CameraX target rotation in quarter turns. Retain the previous value near a diagonal. */

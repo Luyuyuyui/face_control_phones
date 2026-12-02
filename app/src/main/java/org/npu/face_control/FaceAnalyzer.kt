@@ -16,13 +16,14 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import org.npu.face_control.config.ConfigRepository
+import org.npu.face_control.config.RuntimeTuning
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 人脸动作识别引擎 — 核心算法模块
  *
  * 检测动作：
- *   LONG_BLINK    → 主动长闭眼（时长可配，默认 >= 2000ms，闭眼期间即触发）
+ *   LONG_BLINK    → 主动长闭眼（时长可配，默认 >= 800ms，闭眼期间即触发）
  *   DOUBLE_BLINK  → 双眨眼
  *   HEAD_DOWN     → 低头
  *   LOOK_UP       → 抬头
@@ -47,11 +48,10 @@ class FaceAnalyzer(
         // 短眨眼（生理性）时长上限：低于此值才计为双眨眼候选
         private const val SHORT_BLINK_MAX_MS = 300L
         // 双眨眼两段间隔窗口（放宽以提高灵敏度）
-        private const val DOUBLE_BLINK_MIN_INTERVAL = 80L
         private const val BLINK_DISABLE_DURATION_MS = 1000L
         private const val FACE_LOST_TIMEOUT_MS = 650L
-        // 自适应 EAR 基数采集：每 N 帧统计一次平均值
-        private const val EAR_BASELINE_INTERVAL = 120
+        // Re-estimate the open-eye baseline after a rotation or tracking loss.
+        private const val BASELINE_CALIBRATION_MS = 450L
     }
 
     private var faceLandmarker: FaceLandmarker? = null
@@ -66,9 +66,9 @@ class FaceAnalyzer(
     private var blinkSuppressedUntil = 0L
 
     // 自适应 EAR 基线
-    private var earBaseline = 0.25f  // 默认睁眼 EAR 典型值，会动态更新
-    private var earSampleSum = 0f
-    private var earSampleCount = 0
+    private var earBaseline = RuntimeTuning.REFERENCE_EAR  // 默认睁眼 EAR 典型值，会动态更新
+    private var eyeCalibrationStartedAt = -1L
+    private var calibrationPeakEar = 0f
 
     // 其他动作
     private val horizontalSequence = HeadGestureSequence()
@@ -82,8 +82,14 @@ class FaceAnalyzer(
 
     @Volatile private var isReleased = false
     private val resetRequested = AtomicBoolean(false)
+    private val pointerCalibrationRequested = AtomicBoolean(false)
+    private var horizontalCenter: Float? = null
+    private var verticalCenter: Float? = null
+    private var neutralHorizontal: Float? = null
+    private var neutralVertical: Float? = null
 
     fun resetAfterRotation() { resetRequested.set(true) }
+    fun calibratePointerAtNextOpenFrame() { pointerCalibrationRequested.set(true) }
 
     init {
         try {
@@ -124,7 +130,7 @@ class FaceAnalyzer(
         if (isReleased) return
         if (resetRequested.getAndSet(false)) {
             resetAllStates()
-            earBaseline = 0.25f
+            earBaseline = RuntimeTuning.REFERENCE_EAR
         }
         val landmarksList = result.faceLandmarks()
         val now = SystemClock.uptimeMillis()
@@ -147,18 +153,20 @@ class FaceAnalyzer(
         val avgEar = (leftEar + rightEar) / 2f
 
         frameCount++
-        // 自适应基线更新
-        if (!isEyesClosed && avgEar >= earBaseline * th.earCloseRatio) {
-            earSampleSum += avgEar
-            earSampleCount++
-            if (earSampleCount >= EAR_BASELINE_INTERVAL) {
-                earBaseline = earSampleSum / earSampleCount
-                Log.d(TAG, "EAR 基线更新: $earBaseline")
-                earSampleSum = 0f; earSampleCount = 0
-            }
+        if (eyeCalibrationStartedAt < 0L) eyeCalibrationStartedAt = now
+        val calibratingEyes = now - eyeCalibrationStartedAt < BASELINE_CALIBRATION_MS
+        if (calibratingEyes) {
+            calibrationPeakEar = maxOf(calibrationPeakEar, avgEar)
+            earBaseline = calibrationPeakEar.coerceAtLeast(0.12f)
+        } else if (!isEyesClosed && avgEar >= th.eyeThresholdFor(earBaseline)) {
+            earBaseline += (avgEar - earBaseline) * 0.02f
         }
-        val earCloseThreshold = earBaseline * th.earCloseRatio
-        handleBlink(avgEar < earCloseThreshold)
+        val earCloseThreshold = th.eyeThresholdFor(earBaseline)
+        if (!calibratingEyes) handleBlink(avgEar < earCloseThreshold)
+        if (pointerCalibrationRequested.getAndSet(false)) {
+            horizontalCenter = null
+            verticalCenter = null
+        }
 
         if (frameCount % 60L == 0L) {
             Log.d(TAG, "帧${frameCount}: EAR=$avgEar 基线=$earBaseline 闭眼阈值=$earCloseThreshold 闭眼=${avgEar < earCloseThreshold}")
@@ -187,10 +195,14 @@ class FaceAnalyzer(
         val faceWidth = leftFaceEdge.x() - rightFaceEdge.x()
         if (faceWidth > 0) {
             val ratio = (nose.x() - rightFaceEdge.x()) / faceWidth
-            horizontal = ratio
+            val center = neutralHeadCenter(ratio, neutralHorizontal, calibratingEyes)
+            neutralHorizontal = center
+            val centeredRatio = ratio - center + .5f
+            horizontal = centeredRatio
             val next = when {
-                ratio > th.shakeLeftRatio -> FaceAction.SHAKE_LEFT
-                ratio < th.shakeRightRatio -> FaceAction.SHAKE_RIGHT
+                calibratingEyes -> null
+                centeredRatio > th.shakeLeftRatio -> FaceAction.SHAKE_LEFT
+                centeredRatio < th.shakeRightRatio -> FaceAction.SHAKE_RIGHT
                 else -> null
             }
             if (useSequences) {
@@ -201,16 +213,16 @@ class FaceAnalyzer(
                         else -> 0
                     },
                     now,
+                    th.sequenceConfirmMs,
                     onSingle = { dispatchNonBlinkAction(if (it < 0) FaceAction.SHAKE_LEFT else FaceAction.SHAKE_RIGHT) },
                     onSequence = { dispatchNonBlinkAction(FaceAction.SHAKE_TWICE) }
                 )
             } else if (next != null && horizontalAction == null) dispatchNonBlinkAction(next)
             horizontalAction = next
 
-            if (ratio > th.crosshairShakeLeftRatio) {
-                headDx = -1f
-            } else if (ratio < th.crosshairShakeRightRatio) {
-                headDx = 1f
+            if (!isEyesClosed && !calibratingEyes) {
+                val pointerCenter = horizontalCenter ?: ratio.coerceIn(.25f, .75f).also { horizontalCenter = it }
+                headDx = -pointerDirection(ratio, pointerCenter, th.crosshairShakeRightRatio, th.crosshairShakeLeftRatio)
             }
         }
 
@@ -218,10 +230,14 @@ class FaceAnalyzer(
         val faceHeight = dist(forehead, chin)
         if (faceHeight > 0) {
             val nodRatio = (nose.y() - forehead.y()) / faceHeight
-            vertical = nodRatio
+            val center = neutralHeadCenter(nodRatio, neutralVertical, calibratingEyes)
+            neutralVertical = center
+            val centeredRatio = nodRatio - center + .5f
+            vertical = centeredRatio
             val next = when {
-                nodRatio > th.nodRatio -> FaceAction.HEAD_DOWN
-                nodRatio < th.lookUpRatio -> FaceAction.LOOK_UP
+                calibratingEyes -> null
+                centeredRatio > th.nodRatio -> FaceAction.HEAD_DOWN
+                centeredRatio < th.lookUpRatio -> FaceAction.LOOK_UP
                 else -> null
             }
             if (useSequences) {
@@ -232,16 +248,16 @@ class FaceAnalyzer(
                         else -> 0
                     },
                     now,
+                    th.sequenceConfirmMs,
                     onSingle = { dispatchNonBlinkAction(if (it < 0) FaceAction.LOOK_UP else FaceAction.HEAD_DOWN) },
                     onSequence = { dispatchNonBlinkAction(FaceAction.NOD_TWICE) }
                 )
             } else if (next != null && verticalAction == null) dispatchNonBlinkAction(next)
             verticalAction = next
 
-            if (nodRatio > th.crosshairNodRatio) {
-                headDy = 1f
-            } else if (nodRatio < th.crosshairLookUpRatio) {
-                headDy = -1f
+            if (!isEyesClosed && !calibratingEyes) {
+                val pointerCenter = verticalCenter ?: nodRatio.coerceIn(.25f, .75f).also { verticalCenter = it }
+                headDy = pointerDirection(nodRatio, pointerCenter, th.crosshairLookUpRatio, th.crosshairNodRatio)
             }
         }
 
@@ -255,14 +271,16 @@ class FaceAnalyzer(
         if (mouthWidth > 0) {
             val mar = mouthHeight / mouthWidth
             mouthRatio = mar
-            if (mar > th.mouthOpenMar) {
+            if (!calibratingEyes && mar > th.mouthOpenMar) {
                 if (!isMouthOpened) { isMouthOpened = true; dispatchNonBlinkAction(FaceAction.MOUTH_OPEN) }
             } else {
                 if (isMouthOpened) { isMouthOpened = false; dispatchNonBlinkAction(FaceAction.MOUTH_CLOSE) }
             }
         }
         if (!isReleased) LiveMetrics.update(FaceMetrics(
-            tracking = true, ear = avgEar, eyeThreshold = earCloseThreshold,
+            tracking = true,
+            ear = avgEar * RuntimeTuning.REFERENCE_EAR / earBaseline.coerceAtLeast(0.05f),
+            eyeThreshold = th.blinkEarThreshold,
             horizontal = horizontal, vertical = vertical, mar = mouthRatio, lastAction = lastAction
         ))
     }
@@ -309,7 +327,10 @@ class FaceAnalyzer(
 
     private fun checkDoubleBlink(now: Long) {
         val interval = now - lastPhysioBlinkTimestamp
-        if (lastPhysioBlinkTimestamp != 0L && interval in DOUBLE_BLINK_MIN_INTERVAL..ConfigRepository.tuning.doubleBlinkMaxIntervalMs) {
+        val tuning = ConfigRepository.tuning
+        if (lastPhysioBlinkTimestamp != 0L &&
+            interval in tuning.doubleBlinkMinIntervalMs..tuning.doubleBlinkMaxIntervalMs
+        ) {
             emit(FaceAction.DOUBLE_BLINK)
             lastPhysioBlinkTimestamp = 0L
         } else {
@@ -337,12 +358,23 @@ class FaceAnalyzer(
         isMouthOpened = false
         horizontalAction = null
         verticalAction = null
+        horizontalCenter = null
+        verticalCenter = null
+        neutralHorizontal = null
+        neutralVertical = null
         horizontalSequence.reset()
         verticalSequence.reset()
         lastAction = null
         blinkSuppressedUntil = 0L
         lastPhysioBlinkTimestamp = 0L
-        earSampleSum = 0f; earSampleCount = 0
+        eyeCalibrationStartedAt = -1L
+        calibrationPeakEar = 0f
+    }
+
+    private fun neutralHeadCenter(ratio: Float, previous: Float?, calibrating: Boolean): Float {
+        if (previous == null) return ratio.coerceIn(.25f, .75f)
+        if (!calibrating) return previous
+        return (previous + (ratio - previous) * .10f).coerceIn(.25f, .75f)
     }
 
     private fun calculateEAR(l: List<NormalizedLandmark>, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int): Float =

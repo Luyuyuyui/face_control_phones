@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
                 var showSettings by rememberSaveable { mutableStateOf(false) }
                 val status by FaceControlForegroundService.status.collectAsState()
                 val connected by FaceAccessibilityService.connected.collectAsState()
+                val pointerVisible by FaceControlForegroundService.pointerVisible.collectAsState()
                 if (showSettings) {
                     SettingsScreen(onBack = { showSettings = false })
                 } else {
@@ -82,6 +83,9 @@ class MainActivity : ComponentActivity() {
                         hasAccessibility = connected,
                         message = setupMessage,
                         onPrimaryAction = ::handlePrimaryAction,
+                        pointerVisible = pointerVisible,
+                        usesCustomMapping = ConfigRepository.effective().customModeEnabled,
+                        onPointerToggle = ::handleSecondaryAction,
                         onSettings = { showSettings = true }
                     )
                 }
@@ -124,6 +128,15 @@ class MainActivity : ComponentActivity() {
                 stopService(intent)
             else -> startOrRequestAccess()
         }
+    }
+
+    private fun handleSecondaryAction() {
+        val action = when (FaceControlForegroundService.status.value) {
+            FaceControlForegroundService.Status.RUNNING -> FaceControlForegroundService.ACTION_TOGGLE_POINTER
+            FaceControlForegroundService.Status.PAUSED -> FaceControlForegroundService.ACTION_RESUME_CONTROL
+            else -> return
+        }
+        startService(Intent(this, FaceControlForegroundService::class.java).setAction(action))
     }
 
     private fun startOrRequestAccess() {

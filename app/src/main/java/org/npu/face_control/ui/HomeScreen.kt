@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -49,20 +51,24 @@ fun HomeScreen(
     hasAccessibility: Boolean,
     message: String?,
     onPrimaryAction: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    pointerVisible: Boolean = false,
+    usesCustomMapping: Boolean = false,
+    onPointerToggle: () -> Unit = {}
 ) {
     val starting = status == Status.STARTING
     val running = status == Status.RUNNING
     val paused = status == Status.PAUSED
+    val dark = isSystemInDarkTheme()
     val ready = hasCamera && hasAccessibility
     val colors = MaterialTheme.colorScheme
     val statusLabel = when {
-        starting -> "正在连接相机"
-        running -> "面控已开启"
-        paused -> "面控已暂停"
-        status == Status.FAILED -> "启动失败"
-        ready -> "已准备好"
-        else -> "首次设置"
+        starting -> "Connecting"
+        running -> "Active"
+        paused -> "Paused"
+        status == Status.FAILED -> "Couldn't start"
+        ready -> "Ready"
+        else -> "Setup"
     }
     val statusColor = when {
         running || (ready && status == Status.STOPPED) -> colors.tertiary
@@ -70,22 +76,27 @@ fun HomeScreen(
         else -> colors.primary
     }
     val action = when {
-        starting -> "取消启动"
-        running || paused -> "停止面控"
-        !hasCamera -> "允许使用相机"
-        !hasAccessibility -> "开启无障碍服务"
-        status == Status.FAILED -> "重新启动"
-        else -> "开始面控"
+        starting -> "Cancel"
+        running || paused -> "Stop control"
+        !hasCamera -> "Allow camera"
+        !hasAccessibility -> "Enable accessibility"
+        status == Status.FAILED -> "Try again"
+        else -> "Start control"
     }
     val detail = message ?: when (status) {
-        Status.STARTING -> "请稍等，正在打开前置相机。"
-        Status.RUNNING -> "现在可以切到其他 App。用完回来点「停止面控」。"
-        Status.FAILED -> "请检查系统相机开关，关闭正在使用相机的 App 后重试。"
-        Status.PAUSED -> "连续抬头、低头各两次可恢复面控。也可以在这里停止。"
+        Status.STARTING -> "Opening the front camera…"
+        Status.RUNNING -> "You're ready to switch to another app."
+        Status.FAILED -> "Check camera access or close other apps using it."
+        Status.PAUSED -> "Resume here or use your assigned pause gesture."
         Status.STOPPED -> null
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = colors.background) {
+    val pageColor by animateColorAsState(
+        if (running) colors.background else if (dark) Color(0xFF171B2B) else Color(0xFFF0F4FD),
+        animationSpec = tween(600),
+        label = "home temperature"
+    )
+    Surface(modifier = Modifier.fillMaxSize(), color = pageColor, contentColor = colors.onBackground) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier.widthIn(max = 520.dp).fillMaxWidth()
@@ -99,13 +110,14 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("FaceControl", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    FilledTonalButton(onClick = onSettings) { Text("手势设置") }
+                    FilledTonalButton(onClick = onSettings) { Text("Settings") }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("双手正忙，也能用手机", style = MaterialTheme.typography.headlineMedium)
+                    Text("Hands busy?", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        "转头或点头滑动页面，进入准心后用双眨眼点击。",
+                        if (usesCustomMapping) "Use your custom gestures or switch on the pointer."
+                        else "Control your phone with head movements and blinks.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant
                     )
@@ -143,12 +155,36 @@ fun HomeScreen(
                     Text(action, style = MaterialTheme.typography.titleMedium)
                 }
 
+                if (running || paused) {
+                    OutlinedButton(
+                        onClick = onPointerToggle,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        Text(
+                            when {
+                                paused -> "Resume control"
+                                pointerVisible -> "Hide pointer"
+                                else -> "Show pointer"
+                            }
+                        )
+                    }
+                }
+
                 if (detail != null) {
                     Text(
                         detail,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (status == Status.FAILED) colors.error else colors.onSurfaceVariant
+                    )
+                }
+
+                if (!usesCustomMapping && ready && !paused) {
+                    Text(
+                        "双眨眼开关 · 偏头移动 · 长闭眼点击",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
                     )
                 }
 
@@ -170,9 +206,9 @@ private fun PermissionSteps(hasCamera: Boolean, hasAccessibility: Boolean) {
             Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            PermissionStep("1", "前置相机", "在手机上识别面部动作", hasCamera)
+            PermissionStep("1", "Camera", "Recognize gestures on this device", hasCamera)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            PermissionStep("2", "无障碍服务", "在其他 App 点击、滑动和显示准心", hasAccessibility)
+            PermissionStep("2", "Accessibility", "Click, swipe and point in other apps", hasAccessibility)
         }
     }
 }
@@ -200,7 +236,7 @@ private fun PermissionStep(number: String, title: String, detail: String, ready:
             Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Text(
-            if (ready) "已开启" else "待开启",
+            if (ready) "Ready" else "Needed",
             color = if (ready) colors.tertiary else colors.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium
         )
@@ -223,20 +259,53 @@ private fun FaceIllustration(status: Status, modifier: Modifier) {
             label = "scan line"
         )
     } else null
-    val top = if (dark) Color(0xFF522D29) else Color(0xFFFFD8BD)
-    val rest = if (dark) Color(0xFF62402B) else Color(0xFFFFE9C1)
-    val bottom by animateColorAsState(
-        if (status == Status.RUNNING) {
-            if (dark) Color(0xFF424A33) else Color(0xFFE3EBCB)
-        } else rest,
-        animationSpec = tween(480),
-        label = "illustration background"
+    val running = status == Status.RUNNING
+    val bounce by animateFloatAsState(
+        if (running) 1.13f else .94f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "face bounce"
     )
-    val frameColor = if (dark) Color(0xFFF1C0A6) else Color(0xFF98583F)
+    val top by animateColorAsState(
+        if (running) {
+            if (dark) Color(0xFF69362F) else Color(0xFFFFBEA5)
+        } else {
+            if (dark) Color(0xFF2E3651) else Color(0xFFC9D9F6)
+        },
+        animationSpec = tween(650),
+        label = "illustration sky"
+    )
+    val bottom by animateColorAsState(
+        if (running) {
+            if (dark) Color(0xFF765136) else Color(0xFFFFE8B6)
+        } else {
+            if (dark) Color(0xFF423950) else Color(0xFFE7E0F5)
+        },
+        animationSpec = tween(650),
+        label = "illustration glow"
+    )
+    val skinTop by animateColorAsState(
+        if (running) Color(0xFFFFE6AF) else Color(0xFFEEF0FC),
+        animationSpec = tween(520),
+        label = "face light"
+    )
+    val skinBottom by animateColorAsState(
+        if (running) Color(0xFFFFA17F) else Color(0xFFB4C0E7),
+        animationSpec = tween(520),
+        label = "face shadow"
+    )
+    val frameColor by animateColorAsState(
+        if (running) {
+            if (dark) Color(0xFFF1C0A6) else Color(0xFF98583F)
+        } else {
+            if (dark) Color(0xFFB9C4EF) else Color(0xFF526895)
+        },
+        animationSpec = tween(550),
+        label = "frame color"
+    )
 
     Canvas(modifier) {
-        val unit = size.minDimension / 200f
-        val face = Offset(center.x, size.height * .47f - 4f * unit * progress)
+        val unit = size.minDimension / 200f * bounce
+        val face = Offset(center.x, size.height * .48f - 9f * unit * progress)
         drawRect(Brush.linearGradient(listOf(top, bottom)))
         drawCircle(Color.White.copy(alpha = .18f), 74f * unit, face)
         drawCircle(Color.White.copy(alpha = .24f), 60f * unit, face)
@@ -250,43 +319,51 @@ private fun FaceIllustration(status: Status, modifier: Modifier) {
                 drawLine(frameColor, corner, corner - Offset(xSign * tick, 0f), 2f * unit, StrokeCap.Round)
                 drawLine(frameColor, corner, corner - Offset(0f, ySign * tick), 2f * unit, StrokeCap.Round)
             }
-            val spark = face + Offset(xSign * 112f * unit, y = -17f * xSign * unit)
-            val radius = 7f * unit
+            val spark = face + Offset(xSign * 109f * unit, y = (-11f * xSign - 8f * progress) * unit)
+            val radius = (3.5f + 5f * progress) * unit
             drawLine(frameColor.copy(alpha = .65f), spark.copy(x = spark.x - radius), spark.copy(x = spark.x + radius), 2f * unit, StrokeCap.Round)
             drawLine(frameColor.copy(alpha = .65f), spark.copy(y = spark.y - radius), spark.copy(y = spark.y + radius), 2f * unit, StrokeCap.Round)
             drawCircle(frameColor.copy(alpha = .42f), 2.5f * unit, spark + Offset(xSign * 16f * unit, 21f * unit))
         }
 
-        drawCircle(Color(0xFFC2684D).copy(alpha = .24f), 43f * unit, face + Offset(0f, 5f * unit))
+        drawCircle(frameColor.copy(alpha = .24f), 43f * unit, face + Offset(0f, 5f * unit))
         drawCircle(
             Brush.linearGradient(
-                listOf(Color(0xFFFFE5B0), Color(0xFFFFAA86)),
+                listOf(skinTop, skinBottom),
                 start = face - Offset(0f, 42f * unit),
                 end = face + Offset(0f, 42f * unit)
             ),
             43f * unit,
             face
         )
-        val features = Color(0xFF62342C)
+        val features = Color(0xFF50363C)
         for (sign in -1..1 step 2) {
-            val eye = face + Offset(sign * 14f * unit, -5f * unit)
+            val eye = face + Offset(sign * 14f * unit, -6f * unit)
+            val eyeHeight = (2.5f + progress * 11.5f) * unit
             drawRoundRect(
                 features,
-                topLeft = eye - Offset(2.5f * unit, (5.5f - progress) * unit),
-                size = Size(5f * unit, (11f - 2f * progress) * unit),
-                cornerRadius = CornerRadius(3f * unit)
+                topLeft = eye - Offset(3f * unit, eyeHeight / 2),
+                size = Size(6f * unit, eyeHeight),
+                cornerRadius = CornerRadius(4f * unit)
             )
+            if (progress > .1f) {
+                drawCircle(Color.White.copy(alpha = progress * .9f), 1.1f * unit, eye - Offset(unit, 2.5f * unit))
+            }
             drawOval(
-                Color(0xFFE67D73).copy(alpha = .65f),
-                topLeft = face + Offset((sign * 24f - 6f) * unit, 7f * unit),
-                size = Size(12f * unit, 6f * unit)
+                Color(0xFFE67D73).copy(alpha = progress * .8f),
+                topLeft = face + Offset((sign * 24f - 6f) * unit, 6f * unit),
+                size = Size(13f * unit, 7f * unit)
             )
         }
-        val smile = Path().apply {
-            moveTo(face.x - 9f * unit, face.y + 10f * unit)
-            quadraticTo(face.x, face.y + (20f + 7f * progress) * unit, face.x + 9f * unit, face.y + 10f * unit)
+        val mouthWidth = (4f + 8f * progress) * unit
+        val mouth = Path().apply {
+            moveTo(face.x - mouthWidth, face.y + 11f * unit)
+            quadraticTo(face.x, face.y + (12f + 22f * progress) * unit, face.x + mouthWidth, face.y + 11f * unit)
+            quadraticTo(face.x, face.y + (10f + 4f * progress) * unit, face.x - mouthWidth, face.y + 11f * unit)
+            close()
         }
-        drawPath(smile, features, style = Stroke(2.8f * unit, cap = StrokeCap.Round))
+        drawPath(mouth, features)
+        drawPath(mouth, features, style = Stroke((2.2f - progress) * unit, cap = StrokeCap.Round))
 
         if (scan != null) {
             val y = face.y + (scan.value * 2f - 1f) * edge

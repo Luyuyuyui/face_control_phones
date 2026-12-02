@@ -48,7 +48,7 @@ import org.npu.face_control.FaceControlForegroundService
 import org.npu.face_control.LiveMetrics
 import org.npu.face_control.config.ConfigRepository
 import org.npu.face_control.config.GestureBehavior
-import org.npu.face_control.config.SensitivitySettings
+import org.npu.face_control.config.RuntimeTuning
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -79,7 +79,7 @@ private fun actionLabel(action: FaceAction): String = when (action) {
 }
 
 /**
- * 手势自定义设置页：自定义模式开关、竖屏/横屏/准心三套映射、按动作的灵敏度、恢复默认。
+ * 手势自定义设置页：自定义模式开关、竖屏/横屏/光标模式三套映射、按动作的灵敏度、恢复默认。
  * 改动即时写入 [ConfigRepository]，运行中的服务下一帧/下一动作即生效。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -119,7 +119,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             if (page == 0) {
                                 SettingSwitch(
                                     "自定义手势",
-                                    "为竖屏、横屏和准心指定操作。",
+                                    "为竖屏、横屏和光标模式指定操作。",
                                     config.customModeEnabled
                                 ) { enabled ->
                                     config = config.copy(customModeEnabled = enabled)
@@ -127,14 +127,34 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                 }
                                 SettingSwitch(
                                     "复合头势",
-                                    "连续左右摆头返回，连续上下摆头暂停或恢复。开启后，单次头势会等待序列确认。",
+                                    "把连续左右摆头、连续上下摆头分别绑定到操作。开启后，单次头势会等待序列确认。",
                                     config.compoundGesturesEnabled
                                 ) { enabled ->
                                     config = config.copy(compoundGesturesEnabled = enabled)
                                     ConfigRepository.save(config)
                                 }
+                                if (config.compoundGesturesEnabled) {
+                                    ActionMappingRow(
+                                        label = "连续左右摆头",
+                                        enabled = true,
+                                        selected = config.horizontalCompound,
+                                        options = GestureBehavior.COMPOUND_OPTIONS
+                                    ) {
+                                        config = config.copy(horizontalCompound = it)
+                                        ConfigRepository.save(config)
+                                    }
+                                    ActionMappingRow(
+                                        label = "连续上下摆头",
+                                        enabled = true,
+                                        selected = config.verticalCompound,
+                                        options = GestureBehavior.COMPOUND_OPTIONS
+                                    ) {
+                                        config = config.copy(verticalCompound = it)
+                                        ConfigRepository.save(config)
+                                    }
+                                }
                                 TabRow(selectedTabIndex = mode, containerColor = MaterialTheme.colorScheme.background) {
-                                    listOf("竖屏", "横屏", "准心").forEachIndexed { index, label ->
+                                    listOf("竖屏", "横屏", "光标模式").forEachIndexed { index, label ->
                                         Tab(selected = mode == index, onClick = { mode = index }, text = { Text(label) })
                                     }
                                 }
@@ -170,7 +190,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                                 }
                                 if (config.customSensitivityEnabled) {
                                     Text(
-                                        "动作容易误触时，调低对应灵敏度。张嘴所需幅度调高后，需要张得更大。",
+                                        "左右、上下阈值之间的区域为静止区。松开滑块后生效，可到实时诊断查看读数。",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -216,6 +236,7 @@ private fun LiveDiagnostics() {
     val active = status == FaceControlForegroundService.Status.RUNNING ||
         status == FaceControlForegroundService.Status.PAUSED
     val tracking = active && metrics.tracking
+    val tuning = ConfigRepository.tuning
     Text(
         when {
             !active -> "在首页启动面控后，返回这里查看检测数据。"
@@ -228,9 +249,9 @@ private fun LiveDiagnostics() {
         fun ratio(value: Float?) = value?.takeIf { it.isFinite() }?.let { "%.3f".format(it) } ?: "—"
         Text("眼睛开合比  ${ratio(metrics.ear)}")
         Text("闭眼阈值  ${ratio(metrics.eyeThreshold)}")
-        Text("头部水平比例  ${ratio(metrics.horizontal)}")
-        Text("头部垂直比例  ${ratio(metrics.vertical)}")
-        Text("嘴部开合比  ${ratio(metrics.mar)}")
+        Text("头部水平比例  ${ratio(metrics.horizontal)} · 阈值 ${ratio(tuning.shakeRightRatio)}–${ratio(tuning.shakeLeftRatio)}")
+        Text("头部垂直比例  ${ratio(metrics.vertical)} · 阈值 ${ratio(tuning.lookUpRatio)}–${ratio(tuning.nodRatio)}")
+        Text("嘴部开合比  ${ratio(metrics.mar)} · 阈值 ${ratio(tuning.mouthOpenMar)}")
         Text("最近识别  ${metrics.lastAction?.let(::actionLabel) ?: "—"}")
     }
 }
@@ -263,6 +284,7 @@ private fun ActionMappingRow(
     label: String,
     enabled: Boolean,
     selected: GestureBehavior,
+    options: List<GestureBehavior> = GestureBehavior.ALL,
     onSelected: (GestureBehavior) -> Unit
 ) {
     Row(
@@ -271,7 +293,7 @@ private fun ActionMappingRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, modifier = Modifier.weight(1f))
-        BehaviorDropdown(selected = selected, enabled = enabled, onSelected = onSelected)
+        BehaviorDropdown(selected, enabled, options, onSelected)
     }
 }
 
@@ -279,6 +301,7 @@ private fun ActionMappingRow(
 private fun BehaviorDropdown(
     selected: GestureBehavior,
     enabled: Boolean,
+    options: List<GestureBehavior>,
     onSelected: (GestureBehavior) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -287,7 +310,7 @@ private fun BehaviorDropdown(
             Text(selected.label)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            GestureBehavior.ALL.forEach { behavior ->
+            options.forEach { behavior ->
                 DropdownMenuItem(
                     text = { Text(behavior.label) },
                     onClick = {
@@ -300,98 +323,69 @@ private fun BehaviorDropdown(
     }
 }
 
+private data class SensitivityParam(
+    val title: String,
+    val value: Float,
+    val range: ClosedFloatingPointRange<Float>,
+    val unit: String = "",
+    val update: (Float) -> RuntimeTuning
+)
+
 @Composable
 private fun SensitivityControls(
-    settings: SensitivitySettings,
-    onChange: (SensitivitySettings) -> Unit,
+    settings: RuntimeTuning,
+    onChange: (RuntimeTuning) -> Unit,
     onChangeFinished: () -> Unit
 ) {
-    val s = settings
-    Text("眨眼", style = MaterialTheme.typography.titleMedium)
-    SensitivitySliderRow(
-        title = "闭眼灵敏度",
-        value = s.earCloseSensitivity,
-        valueRange = 0.10f..0.90f,
-        steps = 15,
-        valueText = "%.2f".format(s.earCloseSensitivity),
-        onValueChange = { onChange(s.copy(earCloseSensitivity = it)) },
-        onValueChangeFinished = onChangeFinished
+    val t = settings
+    val groups = listOf(
+        "眨眼" to listOf(
+            SensitivityParam("闭眼 EAR 阈值", t.blinkEarThreshold, 0.05f..0.35f) { t.copy(blinkEarThreshold = it) },
+            SensitivityParam("长闭眼时长", t.longBlinkMinMs.toFloat(), 300f..4000f, "ms") {
+                t.copy(longBlinkMinMs = it.roundToLong())
+            },
+            SensitivityParam("双眨眼最小间隔", t.doubleBlinkMinIntervalMs.toFloat(), 50f..299f, "ms") {
+                t.copy(doubleBlinkMinIntervalMs = it.roundToLong())
+            },
+            SensitivityParam("双眨眼最大间隔", t.doubleBlinkMaxIntervalMs.toFloat(), 300f..1500f, "ms") {
+                t.copy(doubleBlinkMaxIntervalMs = it.roundToLong())
+            }
+        ),
+        "头动和张嘴" to listOf(
+            SensitivityParam("左扭头阈值", t.shakeLeftRatio, 0.51f..1f) { t.copy(shakeLeftRatio = it) },
+            SensitivityParam("右扭头阈值", t.shakeRightRatio, 0f..0.49f) { t.copy(shakeRightRatio = it) },
+            SensitivityParam("低头阈值", t.nodRatio, 0.51f..1f) { t.copy(nodRatio = it) },
+            SensitivityParam("抬头阈值", t.lookUpRatio, 0f..0.49f) { t.copy(lookUpRatio = it) },
+            SensitivityParam("张嘴阈值", t.mouthOpenMar, 0.10f..0.90f) { t.copy(mouthOpenMar = it) }
+        ),
+        "光标移动" to listOf(
+            SensitivityParam("左移阈值", t.crosshairShakeLeftRatio, 0.51f..1f) { t.copy(crosshairShakeLeftRatio = it) },
+            SensitivityParam("右移阈值", t.crosshairShakeRightRatio, 0f..0.49f) { t.copy(crosshairShakeRightRatio = it) },
+            SensitivityParam("下移阈值", t.crosshairNodRatio, 0.51f..1f) { t.copy(crosshairNodRatio = it) },
+            SensitivityParam("上移阈值", t.crosshairLookUpRatio, 0f..0.49f) { t.copy(crosshairLookUpRatio = it) },
+            SensitivityParam("光标速度", t.crosshairStepPx, 4f..40f, "px") { t.copy(crosshairStepPx = it) }
+        ),
+        "复合头势" to listOf(
+            SensitivityParam("确认延迟", t.sequenceConfirmMs.toFloat(), 300f..1500f, "ms") {
+                t.copy(sequenceConfirmMs = it.roundToLong())
+            }
+        )
     )
-    SensitivitySliderRow(
-        title = "长闭眼时长",
-        value = s.longBlinkMs.toFloat(),
-        valueRange = 500f..4000f,
-        steps = 34,
-        valueText = "${s.longBlinkMs} ms",
-        onValueChange = { onChange(s.copy(longBlinkMs = it.roundToLong())) },
-        onValueChangeFinished = onChangeFinished
-    )
-    SensitivitySliderRow(
-        title = "双眨眼最大间隔",
-        value = s.doubleBlinkWindowMs.toFloat(),
-        valueRange = 300f..1500f,
-        steps = 23,
-        valueText = "${s.doubleBlinkWindowMs} ms",
-        onValueChange = { onChange(s.copy(doubleBlinkWindowMs = it.roundToLong())) },
-        onValueChangeFinished = onChangeFinished
-    )
-    Text("头动和张嘴", style = MaterialTheme.typography.titleMedium)
-    SensitivitySliderRow(
-        title = "左右转头灵敏度",
-        value = s.shakeSensitivity,
-        valueRange = 0.10f..0.90f,
-        steps = 15,
-        valueText = "%.2f".format(s.shakeSensitivity),
-        onValueChange = { onChange(s.copy(shakeSensitivity = it)) },
-        onValueChangeFinished = onChangeFinished
-    )
-    SensitivitySliderRow(
-        title = "抬头和低头灵敏度",
-        value = s.nodSensitivity,
-        valueRange = 0.10f..0.90f,
-        steps = 15,
-        valueText = "%.2f".format(s.nodSensitivity),
-        onValueChange = { onChange(s.copy(nodSensitivity = it)) },
-        onValueChangeFinished = onChangeFinished
-    )
-    SensitivitySliderRow(
-        title = "张嘴所需幅度",
-        value = s.mouthOpenMar,
-        valueRange = 0.20f..0.90f,
-        steps = 13,
-        valueText = "%.2f".format(s.mouthOpenMar),
-        onValueChange = { onChange(s.copy(mouthOpenMar = it)) },
-        onValueChangeFinished = onChangeFinished
-    )
-    Text("准心", style = MaterialTheme.typography.titleMedium)
-    SensitivitySliderRow(
-        title = "准心移动速度",
-        value = s.crosshairSpeedPx,
-        valueRange = 4f..40f,
-        steps = 17,
-        valueText = "${s.crosshairSpeedPx.roundToInt()}",
-        onValueChange = { onChange(s.copy(crosshairSpeedPx = it)) },
-        onValueChangeFinished = onChangeFinished
-    )
-    SensitivitySliderRow(
-        title = "准心水平灵敏度",
-        value = s.crosshairShakeSensitivity,
-        valueRange = 0.10f..0.90f,
-        steps = 15,
-        valueText = "%.2f".format(s.crosshairShakeSensitivity),
-        onValueChange = { onChange(s.copy(crosshairShakeSensitivity = it)) },
-        onValueChangeFinished = onChangeFinished
-    )
-    SensitivitySliderRow(
-        title = "准心垂直灵敏度",
-        value = s.crosshairNodSensitivity,
-        valueRange = 0.10f..0.90f,
-        steps = 15,
-        valueText = "%.2f".format(s.crosshairNodSensitivity),
-        onValueChange = { onChange(s.copy(crosshairNodSensitivity = it)) },
-        onValueChangeFinished = onChangeFinished
-    )
-
+    groups.forEach { (group, params) ->
+        Text(group, style = MaterialTheme.typography.titleMedium)
+        params.forEach { param ->
+            val valueText = if (param.unit.isEmpty()) "%.3f".format(param.value)
+                else "${param.value.roundToInt()} ${param.unit}"
+            SensitivitySliderRow(
+                title = param.title,
+                value = param.value,
+                valueRange = param.range,
+                valueText = valueText,
+                onValueChange = { onChange(param.update(it)) },
+                onValueChangeFinished = onChangeFinished
+            )
+        }
+    }
 }
 
 @Composable
@@ -399,7 +393,6 @@ private fun SensitivitySliderRow(
     title: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
-    steps: Int,
     valueText: String,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit
@@ -416,7 +409,6 @@ private fun SensitivitySliderRow(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
-            steps = steps,
             onValueChangeFinished = onValueChangeFinished
         )
     }

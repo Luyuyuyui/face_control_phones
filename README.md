@@ -13,7 +13,7 @@ It is designed for people with limited mobility, or for any situation where hand
 - **Real-time Face Tracking**: Powered by **Google MediaPipe Face Landmarker**, detecting 468 3D facial landmarks in real time.
 - **Continuous Background Monitoring**: Combines **CameraX** with a **Foreground Service**, so the app can process gestures while another app is open.
 - **Global Gesture Simulation**: Uses the **Accessibility Service API** to simulate swipe, click, and long-press gestures in any app — no Root required.
-- **Crosshair Mode (custom click point)**: Enter a crosshair mode with a double blink, move the cursor by tilting your head, and pick the exact spot for click and long-press actions. The app automatically detects interactive elements near the cursor and highlights them.
+- **Pointer mode (custom click point)**: Enter a pointer mode with a double blink, move the cursor by tilting your head, and pick the exact spot for click and long-press actions. The app automatically detects interactive elements near the cursor and highlights them.
 - **Smart Click Detection**: Click and long-press actions prefer the actual clickable element under the cursor, then fall back to raw coordinate gestures.
 - **Anti-Mistouch Logic**: An EAR (Eye Aspect Ratio) state machine with an adaptive baseline distinguishes natural blinks from deliberate commands.
 
@@ -43,7 +43,7 @@ It is designed for people with limited mobility, or for any situation where hand
 | **Long Blink** (~0.8s) | Click at the selected point | Confirm / select / pause |
 | **Mouth Open** | Long-press at the selected point | Long-press menu / speed control |
 | **Mouth Close** | Release | Release the long-press |
-| **Double Blink** | Toggle crosshair mode | Enter / exit crosshair mode |
+| **Double Blink** | Toggle pointer mode | Enter / exit pointer mode |
 
 ### Landscape Mode (video playback / fullscreen)
 
@@ -51,24 +51,19 @@ It is designed for people with limited mobility, or for any situation where hand
 | :--- | :--- | :--- |
 | **Head Down** (look down) | Swipe down | Volume / brightness down |
 | **Head Up** (look up) | Swipe up | Volume / brightness up |
-| **Long Blink** (~0.8s) | Click at the selected point | Play / pause |
+| **Shake Left / Right** | Short horizontal swipe | Seek on compatible players |
+| **Long Blink** (~0.8s) | Double-tap the screen center | Player shortcut where supported |
 | **Mouth Open** | Long-press at the selected point | Player menu / speed control |
 | **Mouth Close** | Release | Release the long-press |
-| **Double Blink** | Toggle crosshair mode | Enter / exit crosshair mode |
-
-> In landscape mode, head-shake gestures are currently not mapped.
+| **Double Blink** | Toggle pointer mode | Enter / exit pointer mode |
 
 ---
 
-## 🎯 Crosshair Mode
+## 🎯 Pointer mode
 
-Double-blink to enter crosshair mode. A crosshair cursor appears, and you move it by tilting your head in the direction you want it to go (up / down / left / right).
+Double-blink or tap **Show pointer** after starting FaceControl. Move your head slightly in the direction you want the arrow to go, then return to neutral to stop. Hold your eyes closed for about 0.8 seconds to click at the arrow tip while the pointer stays visible. Double-blink again to exit and remember the position.
 
-- The cursor stops when you return your head to a neutral position.
-- **Green frame** = where a **click** (long blink) will land.
-- **Orange frame** = where a **long-press** (mouth open) will land.
-
-The frames highlight the actual interactive element detected under the cursor, so you always see exactly what will be pressed. Double-blink again to confirm the position and exit. After that, click and long-press actions use the position you selected (or the screen center, if you never set one).
+The overlay outlines a known clickable or long-pressable element when the pointer is over it. Facing the camera with your head centered as you enter pointer mode helps the app calibrate its neutral position.
 
 ---
 
@@ -83,19 +78,19 @@ The frames highlight the actual interactive element detected under the cursor, s
 
 Open the project in Android Studio, sync Gradle, and run.
 
-The integrated build is available on both `master` (default) and `main`. Open the matching checkout in Android Studio. The debug build displays version `1.1-integration` in Android App info.
+The integrated build is available on both `master` (default) and `main`. Open the matching checkout in Android Studio. The debug build displays version `1.2-cursor` in Android App info.
 
-Open **手势设置 → 实时诊断** while FaceControl is running to see face detection and gesture measurements. Enable **复合头势** under **手势映射** to return with two alternating left/right head movements or pause and resume with two alternating up/down movements. This option makes a single head movement wait for the sequence window. Camera orientation follows the device sensor, while touch coordinates follow the current display.
+Under **Settings**, open **灵敏度** to adjust each direction separately, plus blink timing, pointer speed and compound confirmation time. **实时诊断** shows recognition values while FaceControl is running. Under **手势映射 → 复合头势**, assign actions to alternating left/right or up/down sequences. The defaults are Back and Pause/Resume. A single movement waits for the compound confirmation window when sequences are enabled.
 
 ### 2. First-time Setup
 
-Open FaceControl and follow the main button to grant camera access and enable **FaceControl Service** in Android Accessibility settings. The service sends clicks and swipes to other apps and displays the crosshair. Return to FaceControl after enabling it.
+Open FaceControl and follow the main button to grant camera access and enable **FaceControl Service** in Android Accessibility settings. The service sends clicks and swipes to other apps and displays the pointer. Return to FaceControl after enabling it.
 
 ### 3. Start Using
 
-- Tap **开始面控** (Start FaceControl) when both permissions are ready. To stop, return to the home screen and tap **停止面控** (Stop FaceControl).
-- A "FaceControl is active" notification indicates the service is running
-- Double-blink to enter crosshair mode, tilt your head to position the cursor, and double-blink again to confirm
+- Tap **Start control** when both permissions are ready. Tap **Stop control** to finish.
+- A FaceControl notification indicates the service is running
+- Tap **Show pointer** or double-blink. Move with your head and hold your eyes closed to click.
 
 ---
 
@@ -110,7 +105,7 @@ app/
     │   ├── FaceMath.kt                         # Pure math utilities (EAR, distance)
     │   ├── FaceControlForegroundService.kt     # Foreground service + CameraX pipeline + gesture dispatch
     │   ├── FaceAccessibilityService.kt         # Gesture execution + interactive-element detection
-    │   ├── CrosshairOverlayView.kt             # Crosshair overlay + target highlighting
+    │   ├── CursorOverlayView.kt             # Crosshair overlay + target highlighting
     │   └── ui/theme/                           # Compose theme (Color, Theme, Typography)
     └── assets/
         └── face_landmarker.task                # MediaPipe face landmarker model
@@ -132,7 +127,7 @@ A double blink is two short blinks with a gap of roughly 80–700ms.
 
 ### Head Direction
 
-Head direction is derived from the nose position relative to face width (horizontal) and face height (vertical). In crosshair mode, a narrower dead zone is used so small head tilts are enough to move the cursor.
+Head direction is derived from the nose position relative to face width (horizontal) and face height (vertical). In pointer mode, a narrower dead zone is used so small head tilts are enough to move the cursor.
 
 ### Mouth Open / Close
 

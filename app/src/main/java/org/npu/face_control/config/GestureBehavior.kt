@@ -16,10 +16,15 @@ enum class GestureBehavior(val label: String) {
     LONG_CLICK("长按"),
     PRESS_START("持续按压开始"),
     PRESS_END("持续按压结束"),
-    TOGGLE_CROSSHAIR("进入/退出准心模式"),
-    DOUBLE_CLICK_CENTER("双击屏幕中央");
+    TOGGLE_CROSSHAIR("进入/退出光标模式"),
+    DOUBLE_CLICK_CENTER("双击屏幕中央"),
+    VIDEO_SWIPE_LEFT("短距离左滑"),
+    VIDEO_SWIPE_RIGHT("短距离右滑"),
+    BACK("系统返回"),
+    TOGGLE_PAUSE("暂停 / 恢复面控");
 
     companion object {
-        val ALL: List<GestureBehavior> = entries.toList()
+        val ALL: List<GestureBehavior> = entries.filter { it != TOGGLE_PAUSE }
+        val COMPOUND_OPTIONS = listOf(NONE, BACK, TOGGLE_PAUSE, TOGGLE_CROSSHAIR, CLICK, DOUBLE_CLICK_CENTER)
     }
 }
