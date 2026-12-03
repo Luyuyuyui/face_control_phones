@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="FaceControl uses facial gestures for hands-free navigation and pointing on Android.">
+  <meta name="theme-color" content="#0b0b12">
+  <title>FaceControl — Hands-free Android interaction</title>
+  <link rel="preload" href="assets/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="stars.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="wordmark" href="#overview">
+        <img class="brand-icon" src="assets/facecontrol-icon.png" alt="" width="38" height="38">
+        <span>FaceControl</span>
+      </a>
+      <nav class="navigation" aria-label="Project sections">
+        <a href="#overview">Overview</a>
+        <a href="#demo">Demo</a>
+        <a href="#method">Method</a>
+        <a href="#install">Install</a>
+      </nav>
+      <a class="header-download" href="https://github.com/Luyuyuyui/face_control_phones/releases/latest">Get the APK <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+
+  <main id="content" tabindex="-1">
+    <section id="overview" class="hero" aria-labelledby="project-title">
+      <div class="hero-sky" aria-hidden="true">
+        <div class="sky-glow"></div>
+        <div class="sky-stars"></div>
+      </div>
+      <div class="shell hero-inner">
+        <div class="hero-copy">
+          <h1 id="project-title">Face<span>Control</span></h1>
+          <p class="hero-lead">Hands-free control for Android</p>
+          <p class="hero-summary">Scroll with a head movement. Bring up a pointer when you need to tap a specific button or image.</p>
+          <!-- Add the confirmed author byline and the public paper link here when available. -->
+          <div class="actions">
+            <a class="button button-primary" href="#demo">See it in use <span aria-hidden="true">↓</span></a>
+            <a class="button button-quiet" href="https://github.com/Luyuyuyui/face_control_phones">Source code <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+        <!-- Replace this slot with the main project image or video poster. -->
+        <div class="media-slot hero-media" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section id="demo" class="section shell" aria-labelledby="demo-title">
+      <div class="section-intro">
+        <h2 id="demo-title">Hands-free in practice</h2>
+        <p>While both hands are holding an assembly part, a head movement can scroll the instructions. The pointer lets the user pick one detail from several on-screen options.</p>
+      </div>
+      <!-- Replace this slot with the real-device demo recording. -->
+      <div class="media-slot demo-media" aria-hidden="true"></div>
+    </section>
+
+    <section id="method" class="section method" aria-labelledby="method-title">
+      <div class="shell">
+        <div class="section-intro">
+          <h2 id="method-title">From face movement to Android actions</h2>
+          <p>FaceControl processes front-camera frames on the device. The app interprets facial landmarks and uses the current mode and saved bindings to decide what happens next.</p>
+        </div>
+        <ol class="pipeline" aria-label="On-device processing pipeline">
+          <li>
+            <h3>CameraX</h3>
+            <p>Captures frames from the front camera.</p>
+          </li>
+          <li>
+            <h3>MediaPipe</h3>
+            <p>Estimates facial landmarks from each analyzed frame.</p>
+          </li>
+          <li>
+            <h3>FaceControl</h3>
+            <p>Recognizes facial gestures, matches saved sequences, and tracks head direction for pointing.</p>
+          </li>
+        </ol>
+        <!-- Replace this slot with the system diagram from the report. -->
+        <div class="media-slot diagram-media" aria-hidden="true"></div>
+        <div class="modes">
+          <article class="mode">
+            <h3>Direct gestures</h3>
+            <p>The phone’s orientation selects the portrait or landscape bindings. Android Accessibility carries out the mapped taps and swipes.</p>
+          </article>
+          <article class="mode">
+            <h3>Pointer mode</h3>
+            <p>Head movement steers the arrow, and a click ring marks a successful tap. Portrait and landscape settings each have their own gestures for entering and exiting this mode.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section shell" aria-labelledby="install-title">
+      <div class="install">
+        <div class="install-copy">
+          <h2 id="install-title">Try FaceControl</h2>
+          <p>For ARM devices running Android 8.0 or later.</p>
+          <a class="button button-primary" href="https://github.com/Luyuyuyui/face_control_phones/releases/latest">Get the APK <span aria-hidden="true">↗</span></a>
+        </div>
+        <ol class="install-steps">
+          <li>Download and install the APK from GitHub Releases.</li>
+          <li>Allow camera access and enable <strong>FaceControl Service</strong> in Android Accessibility.</li>
+          <li>Return to the app and tap <strong>Start control</strong>.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell site-footer">
+    <span>FaceControl</span>
+    <a href="#overview">Back to overview <span aria-hidden="true">↑</span></a>
+  </footer>
+</body>
+</html>
