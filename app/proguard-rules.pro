@@ -53,7 +53,6 @@
 -keep class androidx.camera.core.** { *; }
 -keep class androidx.camera.camera2.** { *; }
 -keep class androidx.camera.lifecycle.** { *; }
--keep class androidx.camera.view.** { *; }
 
 # ============================================
 # Compose 规则（您的项目使用了 Compose）
@@ -62,8 +61,3 @@
 -keep class androidx.compose.runtime.** { *; }
 -keep class androidx.compose.ui.** { *; }
 -keep class androidx.compose.material3.** { *; }
-
-# ============================================
-# 可选：如果将来开启混淆，保留您的业务类
-# ============================================
-# -keep class com.example.camera.** { *; }
