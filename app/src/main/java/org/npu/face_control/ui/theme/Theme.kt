@@ -51,6 +51,33 @@ private val LightColors = lightColorScheme(
     outlineVariant = Color(0xFFE4CDBF)
 )
 
+private val SettingsColors = lightColorScheme(
+    primary = Color(0xFF24558C),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE5F0FE),
+    onPrimaryContainer = Color(0xFF16385E),
+    secondary = Color(0xFF525579),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFEFEDFA),
+    onSecondaryContainer = Color(0xFF333454),
+    tertiary = Color(0xFF27625F),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFE5F3F1),
+    onTertiaryContainer = Color(0xFF234C49),
+    background = Color.White,
+    onBackground = Color(0xFF172333),
+    surface = Color.White,
+    onSurface = Color(0xFF172333),
+    onSurfaceVariant = Color(0xFF475568),
+    surfaceVariant = Color(0xFFEAF0F6),
+    surfaceContainer = Color(0xFFF0F4F8),
+    surfaceContainerLow = Color(0xFFF7F9FC),
+    surfaceContainerHigh = Color(0xFFEAF0F6),
+    outline = Color(0xFF6D7B8D),
+    outlineVariant = Color(0xFFD6DEE8),
+    surfaceTint = Color(0xFF24558C)
+)
+
 @Composable
 fun FaceControlTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     MaterialTheme(
@@ -58,4 +85,9 @@ fun FaceControlTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Compo
         typography = Typography,
         content = content
     )
+}
+
+@Composable
+fun FaceControlSettingsTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = SettingsColors, typography = Typography, content = content)
 }

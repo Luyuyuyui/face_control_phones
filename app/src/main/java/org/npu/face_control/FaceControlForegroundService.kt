@@ -1,11 +1,14 @@
 package org.npu.face_control
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
@@ -26,10 +29,17 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import org.npu.face_control.FaceAnalyzer.FaceAction
+import org.npu.face_control.config.AppConfig
 import org.npu.face_control.config.ConfigRepository
 import org.npu.face_control.config.GestureBehavior
+import org.npu.face_control.config.GestureProfile
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -58,6 +68,10 @@ class FaceControlForegroundService : LifecycleService() {
         val status = serviceStatus.asStateFlow()
         private val pointerStatus = MutableStateFlow(false)
         val pointerVisible = pointerStatus.asStateFlow()
+        private val profileStatus = MutableStateFlow(GestureProfile.PORTRAIT)
+        val activeGestureProfile = profileStatus.asStateFlow()
+        private val orientationStatus = MutableStateFlow(GestureProfile.PORTRAIT)
+        val deviceGestureProfile = orientationStatus.asStateFlow()
         const val ACTION_TOGGLE_POINTER = "org.npu.face_control.TOGGLE_POINTER"
         const val ACTION_RESUME_CONTROL = "org.npu.face_control.RESUME_CONTROL"
         private const val ACTION_STOP = "org.npu.face_control.STOP"
@@ -114,7 +128,7 @@ class FaceControlForegroundService : LifecycleService() {
                 if (physicalRotation == rotation) return
                 physicalRotation = rotation
                 refreshCameraOrientation(currentDisplayRotation())
-                resetPointing()
+                resetPointing(keepPointer = true)
             }
         }
     }
@@ -162,6 +176,27 @@ class FaceControlForegroundService : LifecycleService() {
 
     /** 主线程 Handler：悬浮窗挂载/移除、Toast 必须在主线程执行 */
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val sequenceMatcher = GestureSequenceMatcher()
+    private var sequenceContext: GestureContext? = null
+    private var sequenceRules = emptyList<GestureSequenceRule>()
+    private val sequenceTimeout = Runnable {
+        val context = sequenceContext
+        if (context == null || context != gestureContext() || GestureRecording.isActive) {
+            resetSequence()
+        } else {
+            val service = FaceAccessibilityService.instance
+            val match = sequenceMatcher.finishExpired(SystemClock.uptimeMillis())
+            if (service != null && match != null) dispatchMatch(match, context, service)
+            scheduleSequenceTimeout()
+        }
+    }
+
+    private data class GestureContext(
+        val config: AppConfig,
+        val orientation: GestureProfile,
+        val pointing: Boolean,
+        val paused: Boolean
+    )
 
     // ================================================================
     // 生命周期
@@ -172,6 +207,21 @@ class FaceControlForegroundService : LifecycleService() {
         ConfigRepository.init(applicationContext)
         cameraExecutor = Executors.newSingleThreadExecutor()
         updateScreenSize()
+        lifecycleScope.launch {
+            ConfigRepository.configs.map { it.language }.distinctUntilChanged().collect {
+                if (cameraRequested && !stopping) {
+                    createNotificationChannel()
+                    startForeground(NOTIFICATION_ID, createNotification())
+                }
+            }
+        }
+        lifecycleScope.launch {
+            GestureRecording.steps.map { it != null }.distinctUntilChanged().collect { recording ->
+                resetSequence()
+                lastCursorFrameMs = 0L
+                if (recording) FaceAccessibilityService.instance?.stopPendingActions()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -272,7 +322,7 @@ class FaceControlForegroundService : LifecycleService() {
         if (previousRotation != null &&
             (previousRotation != rot || oldWidth != screenWidth || oldHeight != screenHeight)
         ) {
-            resetPointing()
+            resetPointing(keepPointer = true)
         }
         previousRotation = rot
         Log.i(TAG, "显示朝向更新: rotation=$rot 竖屏=$isDevicePortrait")
@@ -282,6 +332,7 @@ class FaceControlForegroundService : LifecycleService() {
         val cameraRotation = physicalRotation ?: displayRotation
         val sameAxis = (cameraRotation - displayRotation) % 2 == 0
         isDevicePortrait = (screenHeight >= screenWidth) == sameAxis
+        updateGestureProfile()
         imageAnalysis?.let { analysis ->
             if (analysis.targetRotation != cameraRotation) {
                 analysis.targetRotation = cameraRotation
@@ -290,13 +341,21 @@ class FaceControlForegroundService : LifecycleService() {
         }
     }
 
-    private fun resetPointing() {
+    private fun resetPointing(keepPointer: Boolean = false) {
         FaceAccessibilityService.instance?.stopPendingActions()
-        crosshairMode = false
-        removeCrosshairOverlay()
+        resetSequence()
         selectedX = -1f
         selectedY = -1f
         lastCursorFrameMs = 0L
+        if (keepPointer && crosshairMode) {
+            cursorX = px(X_CENTER)
+            cursorY = py(Y_CENTER)
+            crosshairView?.updateHitTest(null, null)
+            crosshairView?.updateTarget(cursorX, cursorY)
+            faceAnalyzer?.calibratePointerAtNextOpenFrame()
+        } else {
+            removeCrosshairOverlay()
+        }
     }
 
     /** 注册显示旋转监听（系统已融合陀螺仪/加速度计给出显示旋转，比 resources.configuration 可靠） */
@@ -318,7 +377,7 @@ class FaceControlForegroundService : LifecycleService() {
 
     /** 创建通知渠道（Android 8+ 必须） */
     private fun createNotificationChannel() {
-        val channelName = "Face Control Service"
+        val channelName = localizedText(R.string.notification_channel)
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_LOW)
         manager.createNotificationChannel(channel)
@@ -335,11 +394,11 @@ class FaceControlForegroundService : LifecycleService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FaceControl 面控中")
-            .setContentText("前置相机正在识别面部动作")
+            .setContentTitle(localizedText(R.string.notification_running))
+            .setContentText(localizedText(R.string.notification_camera))
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(0, "停止面控", stop)
+            .addAction(0, localizedText(R.string.home_stop), stop)
             .setSmallIcon(R.mipmap.ic_launcher)
             .build()
     }
@@ -347,16 +406,22 @@ class FaceControlForegroundService : LifecycleService() {
     /**
      * 显示错误通知（摄像头启动失败时）
      */
+    @SuppressLint("NotificationPermission") // The camera failure toast covers devices without notification access.
     private fun showErrorNotification() {
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FaceControl 启动失败")
-            .setContentText("无法访问摄像头，请检查权限或摄像头是否被占用")
+            .setContentTitle(localizedText(R.string.home_failed))
+            .setContentText(localizedText(R.string.home_failed_detail))
             .setSmallIcon(R.mipmap.ic_launcher)
             .setAutoCancel(true)
             .build()
-        manager.notify(ERROR_NOTIFICATION_ID, notification)
+        getSystemService(NotificationManager::class.java).notify(ERROR_NOTIFICATION_ID, notification)
     }
+
+    private fun localizedText(resource: Int): String =
+        ConfigRepository.stored().language.localizedContext(this).getString(resource)
 
     // ================================================================
     // CameraX 相机流水线
@@ -389,24 +454,21 @@ class FaceControlForegroundService : LifecycleService() {
                     },
                     onHeadDirection = { dx, dy ->
                         val frameMs = SystemClock.uptimeMillis()
-                        if (crosshairMode) mainHandler.post {
+                        if (crosshairMode && !GestureRecording.isActive) mainHandler.post {
                             if (!stopping) handleHeadDirection(dx, dy, frameMs)
                         }
                     },
                     onFaceLost = {
                         mainHandler.post {
                             FaceAccessibilityService.instance?.stopPendingActions()
+                            resetSequence()
                             lastCursorFrameMs = 0L
                         }
                     },
-                    isActionMapped = { action ->
-                        val behavior = behaviorFor(action)
-                        behavior != GestureBehavior.NONE && (!paused || behavior == GestureBehavior.TOGGLE_PAUSE)
+                    confirmLongBlinkOnReopen = {
+                        crosshairMode || ConfigRepository.effective()
+                            .behaviorFor(orientationProfile(), false, FaceAction.LONG_BLINK) == GestureBehavior.ENTER_POINTER
                     },
-                    useHeadSequences = {
-                        paused || (!crosshairMode && ConfigRepository.effective().compoundGesturesEnabled)
-                    },
-                    confirmLongBlinkOnReopen = { crosshairMode },
                     onInitFailed = { error ->
                         Log.e(TAG, "人脸识别模型初始化失败", error)
                         handleCameraFailure()
@@ -447,7 +509,7 @@ class FaceControlForegroundService : LifecycleService() {
         serviceStatus.value = Status.FAILED
         Toast.makeText(
             this,
-            "无法启动摄像头，FaceControl 服务已停止",
+            localizedText(R.string.camera_stopped),
             Toast.LENGTH_LONG
         ).show()
 
@@ -492,40 +554,69 @@ class FaceControlForegroundService : LifecycleService() {
     // 动作→手势 映射调度
     // ================================================================
 
-    private fun handleFaceAction(action: FaceAnalyzer.FaceAction) {
-        val service = FaceAccessibilityService.instance
-        if (service == null) {
-            Log.w(TAG, "FaceAccessibilityService 未启动，无法执行手势")
+    private fun handleFaceAction(action: FaceAction) {
+        if (GestureRecording.capture(action)) {
+            resetSequence()
             return
         }
-
-        val behavior = behaviorFor(action)
-        if (paused && behavior != GestureBehavior.TOGGLE_PAUSE) return
-        if (action == FaceAnalyzer.FaceAction.MOUTH_CLOSE) service.stopContinuousPress()
-
-        // 切换准心模式：需在 updateScreenSize 之前处理（与旧逻辑一致）
-        if (behavior == GestureBehavior.TOGGLE_CROSSHAIR) {
-            toggleCrosshairMode()
+        val service = FaceAccessibilityService.instance ?: return
+        val context = gestureContext()
+        if (action == FaceAction.MOUTH_CLOSE) service.stopContinuousPress()
+        val singleBehavior = context.config.behaviorFor(context.orientation, context.pointing, action)
+        if (!context.paused && singleBehavior.switchesPointer) {
+            dispatchBehavior(singleBehavior, service)
             return
         }
-        if (behavior == GestureBehavior.NONE) return
+        if (sequenceContext != context) {
+            resetSequence()
+            sequenceContext = context
+            sequenceRules = context.config.sequenceRules(context.orientation, context.pointing, context.paused)
+        }
+        val matches = sequenceMatcher.offer(action, SystemClock.uptimeMillis(), sequenceRules)
+        for (match in matches) {
+            if (context != gestureContext()) break
+            dispatchMatch(match, context, service)
+        }
+        scheduleSequenceTimeout()
+    }
 
+    private fun dispatchMatch(match: GestureMatch, context: GestureContext, service: FaceAccessibilityService) {
+        val behavior = when (match) {
+            is GestureMatch.Compound -> match.behavior
+            is GestureMatch.Single -> context.config.behaviorFor(context.orientation, context.pointing, match.action)
+        }
+        if ((context.paused && behavior != GestureBehavior.TOGGLE_PAUSE) ||
+            behavior == GestureBehavior.NONE || behavior == GestureBehavior.MOVE_POINTER
+        ) return
+        if (match is GestureMatch.Compound ||
+            (match is GestureMatch.Single && match.action != FaceAction.LONG_BLINK && match.action != FaceAction.DOUBLE_BLINK)
+        ) faceAnalyzer?.suppressBlinkAfterAction()
         if (behavior != GestureBehavior.PRESS_START) service.stopPendingActions()
         dispatchBehavior(behavior, service)
     }
 
-    private fun behaviorFor(action: FaceAnalyzer.FaceAction): GestureBehavior {
-        val config = ConfigRepository.effective()
-        if (action == FaceAnalyzer.FaceAction.SHAKE_TWICE || action == FaceAnalyzer.FaceAction.NOD_TWICE) {
-            if ((!config.compoundGesturesEnabled && !paused) || crosshairMode) return GestureBehavior.NONE
-            return if (action == FaceAnalyzer.FaceAction.SHAKE_TWICE) config.horizontalCompound else config.verticalCompound
-        }
-        val map = when {
-            crosshairMode -> config.crosshairMap
-            isDevicePortrait -> config.portraitMap
-            else -> config.landscapeMap
-        }
-        return map[action] ?: GestureBehavior.NONE
+    private fun gestureContext(): GestureContext =
+        GestureContext(ConfigRepository.effective(), orientationProfile(), crosshairMode, paused)
+
+    private fun scheduleSequenceTimeout() {
+        mainHandler.removeCallbacks(sequenceTimeout)
+        sequenceMatcher.deadline?.let { mainHandler.postAtTime(sequenceTimeout, it) }
+    }
+
+    private fun resetSequence() {
+        mainHandler.removeCallbacks(sequenceTimeout)
+        sequenceMatcher.reset()
+        sequenceContext = null
+        sequenceRules = emptyList()
+    }
+
+    private fun orientationProfile(): GestureProfile =
+        if (isDevicePortrait) GestureProfile.PORTRAIT else GestureProfile.LANDSCAPE
+
+    private fun updateGestureProfile() {
+        val orientation = orientationProfile()
+        orientationStatus.value = orientation
+        profileStatus.value = if (crosshairMode) GestureProfile.POINTER else orientation
     }
 
     // ================================================================
@@ -536,14 +627,15 @@ class FaceControlForegroundService : LifecycleService() {
         paused = !paused
         resetPointing()
         serviceStatus.value = if (paused) Status.PAUSED else Status.RUNNING
-        Toast.makeText(this, if (paused) "面控已暂停" else "面控已继续", Toast.LENGTH_SHORT).show()
+        val message = if (paused) R.string.status_paused else R.string.status_resumed
+        Toast.makeText(this, localizedText(message), Toast.LENGTH_SHORT).show()
     }
 
     private fun toggleCrosshairMode() {
         FaceAccessibilityService.instance?.stopPendingActions()
+        resetSequence()
         lastCursorFrameMs = 0L
         if (crosshairMode) {
-            crosshairMode = false
             removeCrosshairOverlay()
             return
         }
@@ -552,6 +644,7 @@ class FaceControlForegroundService : LifecycleService() {
         cursorY = clickY()
         showCrosshairOverlay()
         crosshairMode = crosshairView != null
+        updateGestureProfile()
         pointerStatus.value = crosshairMode
         if (crosshairMode) {
             faceAnalyzer?.calibratePointerAtNextOpenFrame()
@@ -565,15 +658,19 @@ class FaceControlForegroundService : LifecycleService() {
      * dx/dy 是用户的头部运动方向，用当前显示尺寸限制光标范围。
      */
     private fun handleHeadDirection(dx: Float, dy: Float, frameMs: Long) {
-        if (!crosshairMode) return
+        if (!crosshairMode || GestureRecording.isActive) return
         if (!dx.isFinite() || !dy.isFinite()) return
         // 步长读配置（设置页可调），增量移动并夹在屏幕边距内，光标不越界
         val elapsed = if (lastCursorFrameMs == 0L) 33L else frameMs - lastCursorFrameMs
         lastCursorFrameMs = frameMs
-        val step = cursorDistance(ConfigRepository.tuning.crosshairStepPx, elapsed)
+        val config = ConfigRepository.effective()
+        val orientation = orientationProfile()
+        val horizontal = config.pointerMotion(if (dx < 0f) FaceAction.SHAKE_LEFT else FaceAction.SHAKE_RIGHT, dx, orientation)
+        val vertical = config.pointerMotion(if (dy < 0f) FaceAction.LOOK_UP else FaceAction.HEAD_DOWN, dy, orientation)
+        val step = cursorDistance(config.sensitivity.crosshairStepPx, elapsed)
         val margin = CROSSHAIR_MARGIN.coerceAtMost(minOf(screenWidth, screenHeight) / 2f)
-        cursorX = (cursorX + dx * step).coerceIn(margin, screenWidth - margin)
-        cursorY = (cursorY + dy * step).coerceIn(margin, screenHeight - margin)
+        cursorX = (cursorX + horizontal * step).coerceIn(margin, screenWidth - margin)
+        cursorY = (cursorY + vertical * step).coerceIn(margin, screenHeight - margin)
         crosshairView?.updateTarget(cursorX, cursorY)
         selectedX = cursorX
         selectedY = cursorY
@@ -618,11 +715,13 @@ class FaceControlForegroundService : LifecycleService() {
             crosshairView = CursorOverlayView.createAndAttach(accessibility)
         } catch (e: Exception) {
             Log.e(TAG, "显示光标失败", e)
-            Toast.makeText(this, "光标无法显示，请检查 FaceControl 无障碍服务", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, localizedText(R.string.pointer_show_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun removeCrosshairOverlay() {
+        crosshairMode = false
+        updateGestureProfile()
         pointerStatus.value = false
         val view = crosshairView ?: return
         crosshairView = null
@@ -654,7 +753,7 @@ class FaceControlForegroundService : LifecycleService() {
         val y = if (inCrosshair) cursorY else clickY()
 
         when (behavior) {
-            GestureBehavior.NONE -> Unit
+            GestureBehavior.NONE, GestureBehavior.MOVE_POINTER -> Unit
             GestureBehavior.SWIPE_UP -> service.performSwipeAction(
                 px(X_CENTER), py(Y_BOTTOM), px(X_CENTER), py(Y_TOP)
             )
@@ -673,11 +772,17 @@ class FaceControlForegroundService : LifecycleService() {
             GestureBehavior.VIDEO_SWIPE_RIGHT -> service.performSwipeAction(
                 px(VIDEO_X_LEFT), py(Y_CENTER), px(VIDEO_X_RIGHT), py(Y_CENTER)
             )
-            GestureBehavior.CLICK -> service.performSmartClick(x, y)
-            GestureBehavior.DOUBLE_CLICK -> service.performDoubleClick(x, y)
-            GestureBehavior.DOUBLE_CLICK_CENTER -> service.performDoubleClick(px(X_CENTER), py(Y_CENTER))
+            GestureBehavior.CLICK -> service.performSmartClick(x, y, pointerClickFeedback(x, y))
+            GestureBehavior.DOUBLE_CLICK -> service.performDoubleClick(x, y, pointerClickFeedback(x, y))
+            GestureBehavior.DOUBLE_CLICK_CENTER -> {
+                val centerX = px(X_CENTER)
+                val centerY = py(Y_CENTER)
+                service.performDoubleClick(centerX, centerY, pointerClickFeedback(centerX, centerY))
+            }
             GestureBehavior.LONG_CLICK -> {
-                if (!service.performSmartLongClick(x, y)) service.performTouchLongClick(x, y)
+                val feedback = pointerClickFeedback(x, y)
+                if (service.performSmartLongClick(x, y)) feedback?.invoke()
+                else service.performTouchLongClick(x, y, feedback)
             }
             GestureBehavior.PRESS_START -> {
                 if (!service.performSmartLongClick(x, y)) {
@@ -685,11 +790,17 @@ class FaceControlForegroundService : LifecycleService() {
                 }
             }
             GestureBehavior.PRESS_END -> service.stopContinuousPress()
-            GestureBehavior.TOGGLE_CROSSHAIR -> toggleCrosshairMode()
+            GestureBehavior.ENTER_POINTER -> if (!inCrosshair) toggleCrosshairMode()
+            GestureBehavior.EXIT_POINTER -> if (inCrosshair) toggleCrosshairMode()
             GestureBehavior.TOGGLE_PAUSE -> toggleControlPause()
             GestureBehavior.BACK -> service.performGlobalAction(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
             )
         }
+    }
+
+    private fun pointerClickFeedback(x: Float, y: Float): (() -> Unit)? {
+        val view = crosshairView ?: return null
+        return { if (crosshairView === view) view.showClickFeedback(x, y) }
     }
 }

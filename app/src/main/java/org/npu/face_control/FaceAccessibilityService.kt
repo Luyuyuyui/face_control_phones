@@ -46,21 +46,21 @@ class FaceAccessibilityService : AccessibilityService() {
     /**
      * 优先执行控件点击。没有可点击节点或控件拒绝操作时，点击准心的真实坐标。
      */
-    fun performSmartClick(x: Float, y: Float) {
+    fun performSmartClick(x: Float, y: Float, onComplete: (() -> Unit)? = null) {
         val leaf = rootInActiveWindow?.let { findSmallestContaining(it, x, y) }
         val clickable = leaf?.let { findActionableSelfOrAncestor(it) { node -> node.isClickable } }
         val clicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         if (clickable !== leaf) clickable?.recycle()
         leaf?.recycle()
-        if (!clicked) performClickAction(x, y)
+        if (clicked) onComplete?.invoke() else performClickAction(x, y, onComplete)
     }
 
     /** Wait for the first tap to complete before sending the second at the cursor. */
-    fun performDoubleClick(x: Float, y: Float) {
+    fun performDoubleClick(x: Float, y: Float, onComplete: (() -> Unit)? = null) {
         val sequence = ++tapSequence
         performClickAction(x, y) {
             handler.postDelayed({
-                if (tapSequence == sequence && instance === this) performClickAction(x, y)
+                if (tapSequence == sequence && instance === this) performClickAction(x, y, onComplete)
             }, 70L)
         }
     }
@@ -253,11 +253,16 @@ class FaceAccessibilityService : AccessibilityService() {
         stopContinuousPress()
     }
 
-    fun performTouchLongClick(x: Float, y: Float) {
+    fun performTouchLongClick(x: Float, y: Float, onComplete: (() -> Unit)? = null) {
         val path = Path().apply { moveTo(x, y) }
         val duration = android.view.ViewConfiguration.getLongPressTimeout().toLong() + 100L
         val stroke = GestureDescription.StrokeDescription(path, 0, duration)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, handler)
+        val callback = onComplete?.let {
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) = it()
+            }
+        }
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), callback, handler)
     }
 
     fun performSwipeAction(startX: Float, startY: Float, endX: Float, endY: Float) {

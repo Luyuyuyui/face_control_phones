@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import org.npu.face_control.FaceControlForegroundService.Status
+import org.npu.face_control.R
 import org.npu.face_control.ui.theme.FaceControlTheme
 
 @Composable
@@ -49,7 +51,7 @@ fun HomeScreen(
     status: Status,
     hasCamera: Boolean,
     hasAccessibility: Boolean,
-    message: String?,
+    message: Int?,
     onPrimaryAction: () -> Unit,
     onSettings: () -> Unit,
     pointerVisible: Boolean = false,
@@ -62,32 +64,32 @@ fun HomeScreen(
     val dark = isSystemInDarkTheme()
     val ready = hasCamera && hasAccessibility
     val colors = MaterialTheme.colorScheme
-    val statusLabel = when {
-        starting -> "Connecting"
-        running -> "Active"
-        paused -> "Paused"
-        status == Status.FAILED -> "Couldn't start"
-        ready -> "Ready"
-        else -> "Setup"
-    }
+    val statusLabel = stringResource(when {
+        starting -> R.string.home_connecting
+        running -> R.string.home_active
+        paused -> R.string.status_paused
+        status == Status.FAILED -> R.string.home_failed
+        ready -> R.string.home_ready
+        else -> R.string.home_setup
+    })
     val statusColor = when {
         running || (ready && status == Status.STOPPED) -> colors.tertiary
         status == Status.FAILED -> colors.error
         else -> colors.primary
     }
-    val action = when {
-        starting -> "Cancel"
-        running || paused -> "Stop control"
-        !hasCamera -> "Allow camera"
-        !hasAccessibility -> "Enable accessibility"
-        status == Status.FAILED -> "Try again"
-        else -> "Start control"
-    }
+    val action = stringResource(when {
+        starting -> R.string.cancel
+        running || paused -> R.string.home_stop
+        !hasCamera -> R.string.home_allow_camera
+        !hasAccessibility -> R.string.home_enable_accessibility
+        status == Status.FAILED -> R.string.home_retry
+        else -> R.string.home_start
+    })
     val detail = message ?: when (status) {
-        Status.STARTING -> "Opening the front camera…"
-        Status.RUNNING -> "You're ready to switch to another app."
-        Status.FAILED -> "Check camera access or close other apps using it."
-        Status.PAUSED -> "Resume here or use your assigned pause gesture."
+        Status.STARTING -> R.string.home_opening_camera
+        Status.RUNNING -> R.string.home_ready_detail
+        Status.FAILED -> R.string.home_failed_detail
+        Status.PAUSED -> R.string.home_paused_detail
         Status.STOPPED -> null
     }
 
@@ -109,15 +111,14 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("FaceControl", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    FilledTonalButton(onClick = onSettings) { Text("Settings") }
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    FilledTonalButton(onClick = onSettings) { Text(stringResource(R.string.settings_title)) }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Hands busy?", style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.home_hands_busy), style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        if (usesCustomMapping) "Use your custom gestures or switch on the pointer."
-                        else "Control your phone with head movements and blinks.",
+                        stringResource(if (usesCustomMapping) R.string.home_custom_intro else R.string.home_intro),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant
                     )
@@ -162,18 +163,18 @@ fun HomeScreen(
                         shape = RoundedCornerShape(18.dp)
                     ) {
                         Text(
-                            when {
-                                paused -> "Resume control"
-                                pointerVisible -> "Hide pointer"
-                                else -> "Show pointer"
-                            }
+                            stringResource(when {
+                                paused -> R.string.home_resume
+                                pointerVisible -> R.string.home_hide_pointer
+                                else -> R.string.home_show_pointer
+                            })
                         )
                     }
                 }
 
                 if (detail != null) {
                     Text(
-                        detail,
+                        stringResource(detail),
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (status == Status.FAILED) colors.error else colors.onSurfaceVariant
@@ -182,7 +183,7 @@ fun HomeScreen(
 
                 if (!usesCustomMapping && ready && !paused) {
                     Text(
-                        "双眨眼开关 · 偏头移动 · 长闭眼后睁眼点击",
+                        stringResource(R.string.home_pointer_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -206,9 +207,9 @@ private fun PermissionSteps(hasCamera: Boolean, hasAccessibility: Boolean) {
             Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            PermissionStep("1", "Camera", "Recognize gestures on this device", hasCamera)
+            PermissionStep("1", stringResource(R.string.permission_camera), stringResource(R.string.permission_camera_detail), hasCamera)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            PermissionStep("2", "Accessibility", "Click, swipe and point in other apps", hasAccessibility)
+            PermissionStep("2", stringResource(R.string.permission_accessibility), stringResource(R.string.permission_accessibility_detail), hasAccessibility)
         }
     }
 }
@@ -236,7 +237,7 @@ private fun PermissionStep(number: String, title: String, detail: String, ready:
             Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         Text(
-            if (ready) "Ready" else "Needed",
+            stringResource(if (ready) R.string.home_ready else R.string.permission_needed),
             color = if (ready) colors.tertiary else colors.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium
         )

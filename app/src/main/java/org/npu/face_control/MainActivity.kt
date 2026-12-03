@@ -10,25 +10,44 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.npu.face_control.config.ConfigRepository
 import org.npu.face_control.ui.HomeScreen
 import org.npu.face_control.ui.SettingsScreen
+import org.npu.face_control.ui.theme.FaceControlSettingsTheme
 import org.npu.face_control.ui.theme.FaceControlTheme
 
 class MainActivity : ComponentActivity() {
     private var hasCamera by mutableStateOf(false)
-    private var setupMessage by mutableStateOf<String?>(null)
+    private var setupMessage by mutableStateOf<Int?>(null)
     private var askedCamera = false
     private var startWhenConnected = false
 
@@ -37,7 +56,7 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         refreshCameraPermission()
         if (granted) startOrRequestAccess()
-        else setupMessage = "需要允许使用前置相机，才能识别面部动作。"
+        else setupMessage = R.string.permission_camera_denied
     }
 
     private val openAccessibility = registerForActivityResult(
@@ -51,7 +70,7 @@ class MainActivity : ComponentActivity() {
                 ComponentName(service.packageName, service.name) == expected
             }
         if (!startWhenConnected) {
-            setupMessage = "请在无障碍设置中找到并开启 FaceControl。"
+            setupMessage = R.string.permission_accessibility_missing
         } else if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             startAfterSetup()
         }
@@ -69,25 +88,58 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            FaceControlTheme {
-                var showSettings by rememberSaveable { mutableStateOf(false) }
-                val status by FaceControlForegroundService.status.collectAsState()
-                val connected by FaceAccessibilityService.connected.collectAsState()
-                val pointerVisible by FaceControlForegroundService.pointerVisible.collectAsState()
-                if (showSettings) {
-                    SettingsScreen(onBack = { showSettings = false })
-                } else {
-                    HomeScreen(
-                        status = status,
-                        hasCamera = hasCamera,
-                        hasAccessibility = connected,
-                        message = setupMessage,
-                        onPrimaryAction = ::handlePrimaryAction,
-                        pointerVisible = pointerVisible,
-                        usesCustomMapping = ConfigRepository.effective().customModeEnabled,
-                        onPointerToggle = ::handleSecondaryAction,
-                        onSettings = { showSettings = true }
-                    )
+            val config by ConfigRepository.configs.collectAsState()
+            val context = LocalContext.current
+            val configuration = LocalConfiguration.current
+            val localized = remember(context, configuration, config.language) {
+                config.language.localizedContext(context)
+            }
+            CompositionLocalProvider(
+                LocalContext provides localized,
+                LocalConfiguration provides localized.resources.configuration,
+                LocalLayoutDirection provides LayoutDirection.Ltr
+            ) {
+                FaceControlTheme {
+                    var showSettings by rememberSaveable { mutableStateOf(false) }
+                    val darkTheme = isSystemInDarkTheme()
+                    LaunchedEffect(showSettings, darkTheme) {
+                        WindowCompat.getInsetsController(window, window.decorView).apply {
+                            isAppearanceLightStatusBars = showSettings || !darkTheme
+                            isAppearanceLightNavigationBars = showSettings || !darkTheme
+                        }
+                    }
+                    val status by FaceControlForegroundService.status.collectAsState()
+                    val connected by FaceAccessibilityService.connected.collectAsState()
+                    val pointerVisible by FaceControlForegroundService.pointerVisible.collectAsState()
+                    BackHandler(enabled = showSettings) { showSettings = false }
+                    AnimatedContent(
+                        targetState = showSettings,
+                        modifier = Modifier.fillMaxSize(),
+                        transitionSpec = {
+                            val direction = if (targetState) 1 else -1
+                            (fadeIn(tween(190)) + slideInHorizontally(tween(225)) { direction * it / 14 })
+                                .togetherWith(fadeOut(tween(145)))
+                        },
+                        label = "screen navigation"
+                    ) { settings ->
+                        if (settings) {
+                            FaceControlSettingsTheme {
+                                SettingsScreen(config = config, onBack = { showSettings = false })
+                            }
+                        } else {
+                            HomeScreen(
+                                status = status,
+                                hasCamera = hasCamera,
+                                hasAccessibility = connected,
+                                message = setupMessage,
+                                onPrimaryAction = ::handlePrimaryAction,
+                                pointerVisible = pointerVisible,
+                                usesCustomMapping = config.customModeEnabled,
+                                onPointerToggle = ::handleSecondaryAction,
+                                onSettings = { showSettings = true }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -101,6 +153,11 @@ class MainActivity : ComponentActivity() {
     override fun onPostResume() {
         super.onPostResume()
         startAfterSetup()
+    }
+
+    override fun onPause() {
+        GestureRecording.stop()
+        super.onPause()
     }
 
     private fun startAfterSetup() {
@@ -168,7 +225,7 @@ class MainActivity : ComponentActivity() {
         try {
             startForegroundService(Intent(this, FaceControlForegroundService::class.java))
         } catch (error: RuntimeException) {
-            setupMessage = "暂时无法启动面控，请保持本页打开并重试。"
+            setupMessage = R.string.home_start_error
         }
     }
 }

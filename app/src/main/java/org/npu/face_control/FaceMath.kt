@@ -68,3 +68,9 @@ internal fun longBlinkIsReady(
     confirmOnReopen: Boolean,
     eyesClosed: Boolean
 ): Boolean = durationMs >= thresholdMs && (!confirmOnReopen || !eyesClosed)
+
+/** CameraX target rotation in quarter turns. Retain the previous value near a diagonal. */
+internal fun cameraRotationFromAngle(angle: Int): Int? {
+    if (angle !in 0..359 || angle % 90 in 36..54) return null
+    return (4 - (angle + 45) / 90) % 4
+}

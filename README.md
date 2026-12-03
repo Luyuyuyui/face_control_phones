@@ -2,7 +2,7 @@
 
 [中文版](./README_CN.md) | English
 
-**FaceControl** is an open-source Android app that lets users control their device entirely through facial gestures — blinking, head tilting, and mouth movements — using computer vision.
+**FaceControl** is an open-source Android app for tapping, swiping and long-pressing with blinks, head movements and mouth movements.
 
 It is designed for people with limited mobility, or for any situation where hands-free operation is useful (cooking, washing hands, etc.).
 
@@ -10,12 +10,10 @@ It is designed for people with limited mobility, or for any situation where hand
 
 ## ✨ Key Features
 
-- **Real-time Face Tracking**: Powered by **Google MediaPipe Face Landmarker**, detecting 468 3D facial landmarks in real time.
-- **Continuous Background Monitoring**: Combines **CameraX** with a **Foreground Service**, so the app can process gestures while another app is open.
-- **Global Gesture Simulation**: Uses the **Accessibility Service API** to simulate swipe, click, and long-press gestures in any app — no Root required.
-- **Pointer mode (custom click point)**: Enter a pointer mode with a double blink, move the cursor by tilting your head, and pick the exact spot for click and long-press actions. The app automatically detects interactive elements near the cursor and highlights them.
-- **Smart Click Detection**: Click and long-press actions prefer the actual clickable element under the cursor, then fall back to raw coordinate gestures.
-- **Anti-Mistouch Logic**: An EAR (Eye Aspect Ratio) state machine with an adaptive baseline distinguishes natural blinks from deliberate commands.
+- **Portrait, landscape and pointer mappings.** Customize the three modes separately. Portrait and landscape each have their own pointer entry and exit gestures.
+- **Pointer feedback.** Move the arrow with your head and click its tip. Interactive targets under the tip are highlighted, and a ring marks a completed click.
+- **Custom gesture sequences.** Save two to six movements in order, either by selecting the steps or by recording them with the front camera.
+- **On-device gesture detection.** MediaPipe Face Landmarker tracks 468 landmarks. CameraX and a foreground service keep detection active while other apps are open, and Android Accessibility performs taps and swipes.
 
 ---
 
@@ -32,7 +30,7 @@ It is designed for people with limited mobility, or for any situation where hand
 
 ## Default gesture mappings
 
-These defaults apply with **Settings → 手势映射 (Gesture mappings) → 自定义手势 (Custom gestures)** turned off. The phone’s physical orientation selects the portrait or landscape mappings. An open pointer uses the pointer mappings in either orientation.
+These defaults apply with **Settings → Gestures → Custom mappings** turned off. The phone’s physical orientation selects its pointer entry and exit gestures. The Pointer tab controls movement and clicks while the pointer is open.
 
 | Gesture | Portrait, pointer off | Landscape, pointer off | Pointer on |
 | :--- | :--- | :--- | :--- |
@@ -47,18 +45,22 @@ These defaults apply with **Settings → 手势映射 (Gesture mappings) → 自
 
 Two short blinks count as a double blink when their ends are roughly **80–700 ms** apart. A normal short blink alone produces no action. To move the pointer, begin with your head centered, tilt slightly, then return to neutral to stop. You can also use **Show pointer** and **Hide pointer** on the home screen. Each player decides how to interpret swipes and double-taps.
 
-### Compound head gestures
+### Gesture sequences
 
 | Sequence | Default action |
 | :--- | :--- |
 | Left → right → left → right, or the reverse | Android Back |
 | Up → down → up → down, or the reverse | Pause or resume face control |
 
-Compound gestures run in ordinary control mode. When paused, use the assigned pause/resume sequence or tap **Resume control**. With compound gestures enabled, a single head gesture waits for the confirmation window, which is **650 ms** by default. Configure the two sequences under **Settings → 手势映射 (Gesture mappings) → 复合头势 (Compound head gestures)**.
+The built-in sequences run in portrait and landscape. To save your own, choose a mode under **Settings → Gestures**, then select **Add a sequence**. Arrange two to six gestures by hand or select **Record with camera** while FaceControl is running. Pick the action and save. A gesture that begins a saved sequence waits briefly for the next step. Adjust the step interval in **Sensitivity → Advanced thresholds → Sequence timing**.
+
+When paused, repeat your assigned pause or resume sequence or tap **Resume control** on the home screen.
 
 ### Custom gestures and sensitivity
 
-Enable **自定义手势 (Custom gestures)** under **手势映射 (Gesture mappings)**. Pick a tab to edit **竖屏 (Portrait)**, **横屏 (Landscape)** or **光标模式 (Pointer)**. The **灵敏度 (Sensitivity)** tab adjusts blink thresholds and timing, individual head-direction thresholds, mouth sensitivity, pointer speed and the compound confirmation window. **实时诊断 (Live diagnostics)** displays the detected values while FaceControl is running.
+Enable **Custom mappings** under **Gestures**. **Portrait** and **Landscape** each have **Pointer entry and exit** settings. In either orientation, an exit gesture takes priority over any action mapped to the same gesture in **Pointer**. When a pointer click completes, the arrow changes expression and a ring appears at the click location.
+
+Turn on **Custom sensitivity** to adjust blink detection, head movements and pointer speed in separate cards. Each group under **Advanced thresholds** expands on its own. **Live data** shows the latest detected gesture and threshold readings while FaceControl is running. The language button at the top of **Settings** switches the home screen and settings between English and Chinese.
 
 ---
 
@@ -68,7 +70,7 @@ Enable **自定义手势 (Custom gestures)** under **手势映射 (Gesture mappi
 2. Open FaceControl, grant camera access and enable **FaceControl Service** in Android Accessibility settings. Return to the app.
 3. Tap **Start control**, then use facial gestures or **Show pointer**. Tap **Stop control** to finish.
 
-The public APK uses a release signing key. Android requires uninstalling a differently signed debug build before installing the public APK over it. Uninstalling clears the local gesture settings.
+You can install a newer official APK over an older official version and keep your settings. Android requires uninstalling a differently signed debug build before switching to the official APK. Uninstalling clears that build’s local gesture settings.
 
 ---
 
@@ -81,10 +83,14 @@ app/
     │   ├── MainActivity.kt                     # Compose UI + permission management
     │   ├── FaceAnalyzer.kt                     # MediaPipe face analysis engine (core algorithm)
     │   ├── FaceMath.kt                         # Pure math utilities (EAR, distance)
+    │   ├── HeadTurnDetector.kt                 # Head-turn confirmation and repeat prevention
+    │   ├── GestureSequenceMatcher.kt           # Matches ordered gesture sequences
     │   ├── FaceControlForegroundService.kt     # Foreground service + CameraX pipeline + gesture dispatch
-    │   ├── FaceAccessibilityService.kt         # Gesture execution + interactive-element detection
-    │   ├── CursorOverlayView.kt             # Pointer overlay + target highlighting
-    │   └── ui/theme/                           # Compose theme (Color, Theme, Typography)
+    │   ├── FaceAccessibilityService.kt        # Gesture execution + interactive-element detection
+    │   ├── CursorOverlayView.kt                # Pointer overlay and click feedback
+    │   ├── config/                             # Saved gesture mappings and sensitivity
+    │   └── ui/                                 # Compose home screen, settings and themes
+    ├── res/                                   # English and Chinese strings, icons and Android XML
     └── assets/
         └── face_landmarker.task                # MediaPipe face landmarker model
 ```
@@ -105,7 +111,7 @@ A double blink is two short blinks with a gap of roughly 80–700ms.
 
 ### Head Direction
 
-Head direction is derived from the nose position relative to face width (horizontal) and face height (vertical). In pointer mode, a narrower dead zone is used so small head tilts are enough to move the cursor.
+Head direction is derived from the nose position relative to face width and height. A horizontal turn must stay beyond its threshold for about 65 ms. To repeat a turn in the same direction, return near center for about 90 ms. This prevents repeated swipes when a reading wavers around the threshold. Pointer movement uses its own thresholds.
 
 ### Mouth Open / Close
 

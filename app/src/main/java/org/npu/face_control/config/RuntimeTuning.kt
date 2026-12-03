@@ -16,7 +16,8 @@ data class RuntimeTuning(
     val crosshairShakeRightRatio: Float = 0.40f,
     val crosshairNodRatio: Float = 0.55f,
     val crosshairLookUpRatio: Float = 0.45f,
-    val sequenceConfirmMs: Long = 650L
+    val sequenceConfirmMs: Long = 650L,
+    val customSequenceGapMs: Long = 1600L
 ) {
     fun eyeThresholdFor(openEyeBaseline: Float): Float =
         blinkEarThreshold * openEyeBaseline.coerceAtLeast(0.05f) / REFERENCE_EAR
